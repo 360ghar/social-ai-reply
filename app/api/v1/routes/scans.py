@@ -213,16 +213,29 @@ def list_scans(
 @router.get("/scans/platform-availability")
 def platform_availability(
     current_user: dict = Depends(get_current_user),
+    workspace: dict = Depends(get_current_workspace),
+    supabase: Client = Depends(get_supabase),
 ) -> dict:
     """Report which platforms are usable with the current configuration.
 
     Configuration-only check (no live API calls). Returns a boolean per
     platform so the UI can disable unavailable sources instead of silently
     scanning nothing. Never exposes the actual key value.
+
+    Twitter/X is available when a RapidAPI key is configured globally, the
+    workspace has its own BYOK RapidAPI key, or the workspace has an active
+    custom scraper for Twitter/X.
     """
+    ensure_workspace_membership(supabase, workspace["id"], current_user["id"])
+
     from app.core.config import get_settings
+    from app.db.tables.custom_scrapers import get_custom_scraper_by_platform
+    from app.db.tables.user_keys import get_user_key
 
     rapidapi_configured = bool(get_settings().rapidapi_key)
+    workspace_has_rapidapi_byok = bool(get_user_key(supabase, workspace["id"], "rapidapi"))
+    workspace_has_twitter_scraper = bool(get_custom_scraper_by_platform(supabase, workspace["id"], "twitter"))
+    twitter_available = rapidapi_configured or workspace_has_rapidapi_byok or workspace_has_twitter_scraper
     availability = {
         "reddit": {"available": True, "reason": None},
         "hackernews": {"available": True, "reason": None},
@@ -231,8 +244,8 @@ def platform_availability(
         "linkedin": {"available": True, "reason": None},
         "instagram": {"available": True, "reason": None},
         "twitter": {
-            "available": rapidapi_configured,
-            "reason": None if rapidapi_configured else "Requires a RapidAPI key — contact admin.",
+            "available": twitter_available,
+            "reason": None if twitter_available else "Requires a RapidAPI key, a BYOK key, or a custom Twitter/X scraper.",
         },
     }
     return {"platforms": availability, "rapidapi_configured": rapidapi_configured}

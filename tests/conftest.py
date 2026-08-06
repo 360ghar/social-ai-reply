@@ -123,6 +123,8 @@ class MockSupabaseClient:
             "scan_runs": [],
             "search_cache": [],
             "uploaded_files": [],
+            "custom_scrapers": [],
+            "user_api_keys": [],
         }
 
     def table(self, name: str):
