@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from app.core.exceptions import LLMConfigError
 from app.db.tables.agent_runs import create_agent_run, update_agent_run
 from app.db.tables.brand_keywords import list_brand_keywords_for_company
 from app.db.tables.company import get_company_by_id
@@ -88,6 +89,8 @@ class ArticlesAgent:
                     )
                     briefs.append(brief)
                     result.logs.append(f"Generated brief for topic: {topic['title'][:60]}")
+                except LLMConfigError:
+                    raise
                 except Exception as exc:
                     logger.warning("Brief generation failed for %s: %s", topic.get("title", ""), exc)
                     result.logs.append(f"Brief generation failed: {exc}")
@@ -296,6 +299,8 @@ class ArticlesAgent:
                 brief = {}
             if not isinstance(brief, dict) or not brief.get("title"):
                 brief = self._fallback_brief(topic, keyword, company_profile)
+        except LLMConfigError:
+            raise
         except Exception as exc:
             logger.warning("LLM brief generation failed: %s", exc)
             brief = self._fallback_brief(topic, keyword, company_profile)
