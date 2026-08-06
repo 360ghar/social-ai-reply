@@ -141,9 +141,9 @@ async def run_full_pipeline_stream(url: str, workspace: dict, supabase: Any) -> 
 
     # 1. Enrich (BrandBrain)
     yield _section("Crawling Website")
-    brain = BrandBrain()
     loop = asyncio.get_running_loop()
     try:
+        brain = BrandBrain()
         enriched = await loop.run_in_executor(
             None,
             lambda: brain.analyze_website(url, dict(company_profile), supabase),
@@ -413,7 +413,7 @@ async def run_full_pipeline_stream(url: str, workspace: dict, supabase: Any) -> 
         clean = subreddits_response.strip().strip("`").replace("\n", ",").replace(";", ",")
         # Remove any "r/" prefix the LLM may have added, plus stray braces/quotes
         subreddits = [
-            s.strip().lstrip("r/").strip().strip("{}'\"").strip("`")
+            s.strip().removeprefix("r/").strip().strip("{}'\"").strip("`")
             for s in clean.split(",")
             if s.strip()
         ]

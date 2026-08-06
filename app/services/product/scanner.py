@@ -776,7 +776,7 @@ def revalidate_opportunity(db: Client, project: dict, opportunity: dict) -> tupl
 
     if get_settings().use_legacy_scoring:
         score = score_post(post, brand, subreddit, search_keywords, [], feedback_records=feedback_records)
-        valid = score.eligible or score.total >= reference
+        valid = score.eligible and score.total >= reference
         ignore_reason = (
             "re-score fell below the minimum acceptance bar"
             if not valid and score.total < _REVALIDATION_FLOOR
