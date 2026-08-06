@@ -36,7 +36,13 @@ class UGCAgent:
     """UGC agent that generates short video briefs from brand data."""
 
     def __init__(self) -> None:
-        self._llm = LLMClient()
+        self._llm_instance: LLMClient | None = None
+
+    @property
+    def _llm(self) -> LLMClient:
+        if self._llm_instance is None:
+            self._llm_instance = LLMClient()
+        return self._llm_instance
 
     def run(self, company_id: int, db: Client, config: dict[str, Any]) -> AgentRunResult:
         result = AgentRunResult()

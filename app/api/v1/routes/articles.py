@@ -1,6 +1,7 @@
 """Articles agent API endpoints."""
 
 import logging
+from functools import lru_cache
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Query, status
@@ -18,12 +19,15 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1", tags=["articles"])
 
-agent = ArticlesAgent()
+
+@lru_cache(maxsize=1)
+def _get_agent() -> ArticlesAgent:
+    return ArticlesAgent()
 
 
 def _run_articles_task(company_id: int, config: dict[str, Any], db: Client) -> None:
     try:
-        agent.run(company_id, db, config)
+        _get_agent().run(company_id, db, config)
     except Exception:
         logger.exception("Background articles run failed")
 
@@ -84,7 +88,7 @@ def export_article(
     if not opp:
         raise HTTPException(status_code=404, detail="Opportunity not found.")
 
-    markdown = agent.export_brief(opportunity_id, supabase)
+    markdown = _get_agent().export_brief(opportunity_id, supabase)
     return {"markdown": markdown}
 
 
@@ -107,7 +111,7 @@ def regenerate_article(
     title = opp.get("title", "")
     keyword = _extract_keyword(title)
 
-    brief = agent.generate_brief(title, keyword, company or {})
+    brief = _get_agent().generate_brief(title, keyword, company or {})
     brief_json = str(brief)
     update_opportunity(
         supabase,

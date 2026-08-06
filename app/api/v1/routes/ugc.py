@@ -1,6 +1,7 @@
 """UGC agent API endpoints."""
 
 import logging
+from functools import lru_cache
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Query, status
@@ -18,12 +19,15 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1", tags=["ugc"])
 
-agent = UGCAgent()
+
+@lru_cache(maxsize=1)
+def _get_agent() -> UGCAgent:
+    return UGCAgent()
 
 
 def _run_ugc_task(company_id: int, config: dict[str, Any], db: Client) -> None:
     try:
-        agent.run(company_id, db, config)
+        _get_agent().run(company_id, db, config)
     except Exception:
         logger.exception("Background UGC run failed")
 
@@ -84,5 +88,5 @@ def export_ugc(
     if not opp:
         raise HTTPException(status_code=404, detail="Opportunity not found.")
 
-    markdown = agent.export_brief(opportunity_id, supabase)
+    markdown = _get_agent().export_brief(opportunity_id, supabase)
     return {"markdown": markdown}

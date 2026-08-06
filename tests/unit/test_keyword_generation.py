@@ -20,10 +20,8 @@ def _force_deterministic_keyword_path():
     made these assertions flaky. Returning ``None`` simulates an LLM that
     returned nothing and exercises exactly the code path the tests assert on.
     """
-    with patch(
-        "app.services.product.copilot.keyword.LLMClient.call",
-        return_value=None,
-    ):
+    with patch("app.services.product.copilot.keyword.LLMClient") as mock_llm_cls:
+        mock_llm_cls.return_value.call.return_value = None
         yield
 
 
