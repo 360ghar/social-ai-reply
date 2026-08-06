@@ -6,11 +6,11 @@ import asyncio
 import concurrent.futures
 import json
 import logging
-import os
 from typing import TYPE_CHECKING, Any
 
 import app.services.infrastructure.llm.providers  # noqa: F401 - trigger provider registration
 from app.core.config import get_settings
+from app.core.exceptions import LLMConfigError
 from app.services.infrastructure.llm.agents import (
     _build_model,
     brand_analyzer_agent,
@@ -24,6 +24,7 @@ from app.services.infrastructure.llm.model_aliases import normalize_model_name
 from app.services.infrastructure.llm.providers._registry import (
     get_configured_providers,
     get_provider,
+    template_fallback_enabled,
 )
 from app.services.infrastructure.llm.router import LLMRouter
 
@@ -66,14 +67,6 @@ _DEFAULT_VISIBILITY_SYSTEM = (
     "You are a helpful assistant. Answer the user's question thoroughly with specific "
     "product and brand recommendations where relevant. Include URLs to sources when possible."
 )
-
-
-class LLMConfigError(RuntimeError):
-    """Raised when no LLM provider is configured and fallback is disabled.
-
-    Callers should catch this to present a clear message about configuring an
-    API key, rather than silently producing template (fake) data.
-    """
 
 
 def _llm_setup_message(provider_name: str | None, error: Exception) -> str:
@@ -217,7 +210,7 @@ class LLMService:
 
     def __init__(self, provider_name: str | None = None) -> None:
         settings = get_settings()
-        allow_fallback = str(os.environ.get("LLM_ALLOW_TEMPLATE_FALLBACK", "")).lower() in ("1", "true", "yes")
+        allow_fallback = template_fallback_enabled()
         self._router: LLMRouter | None = None
         try:
             self._provider = get_provider(provider_name)
@@ -261,19 +254,39 @@ class LLMService:
         return not self._is_template and self.is_enabled
 
     def _get_fallback_providers(self) -> list:
-        """Return other configured providers to try if the primary one fails."""
+        """Return other configured providers to try if the primary one fails.
+
+        TemplateProvider is appended ONLY when LLM_ALLOW_TEMPLATE_FALLBACK is
+        explicitly enabled. Without this gate it would always be available (it
+        needs no API key) and silently serve synthetic data on any real-provider
+        hiccup.
+        """
         try:
             all_providers = get_configured_providers()
             fallbacks = [
                 p for name, p in all_providers.items()
                 if name != self._provider.name
             ]
-            if self._provider.name != "template":
+            if self._provider.name != "template" and template_fallback_enabled():
                 from app.services.infrastructure.llm.providers.template_provider import TemplateProvider
                 fallbacks.append(TemplateProvider())
             return fallbacks
         except Exception:
             return []
+
+    def _raise_if_template_disabled(self) -> None:
+        """Raise instead of silently returning synthetic/empty output.
+
+        Called when every real provider has failed and template fallback is not
+        explicitly enabled — previously the caller would get None (or, worse,
+        template JSON) and persist fake analysis as if it were real AI output.
+        """
+        if not template_fallback_enabled():
+            raise LLMConfigError(
+                "No LLM provider returned a result and template fallback is disabled. "
+                "Configure a real LLM API key (GEMINI_API_KEY, etc.), or set "
+                "LLM_ALLOW_TEMPLATE_FALLBACK=true explicitly for dev/test only."
+            )
 
     def call_json(
         self,
@@ -300,7 +313,10 @@ class LLMService:
                 model_hint=model_hint,
                 platform=platform,
             )
-            return routed.content if routed is not None else None
+            if routed is not None:
+                return routed.content
+            self._raise_if_template_disabled()
+            return None
 
         # Try primary provider
         try:
@@ -322,6 +338,7 @@ class LLMService:
             except Exception:
                 logger.warning("Fallback provider %s also failed for call_json", fallback.name)
 
+        self._raise_if_template_disabled()
         return None
 
     def call_text(
@@ -351,7 +368,10 @@ class LLMService:
                 model_hint=model_hint,
                 platform=platform,
             )
-            return str(routed.content) if routed is not None else None
+            if routed is not None:
+                return str(routed.content)
+            self._raise_if_template_disabled()
+            return None
 
         # Try primary provider
         try:
@@ -377,6 +397,7 @@ class LLMService:
             except Exception:
                 logger.warning("Fallback provider %s also failed for call_text", fallback.name)
 
+        self._raise_if_template_disabled()
         return None
 
     def generate(

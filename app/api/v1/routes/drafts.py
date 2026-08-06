@@ -395,9 +395,12 @@ def generate_reply_draft(
     # revalidation gate. Skip it for them.
     opp_platform = (opportunity.get("platform") or "reddit").lower()
     if opp_platform == "reddit":
-        is_valid, _score = revalidate_opportunity(supabase, project, opportunity)
+        is_valid, _score, ignore_reason = revalidate_opportunity(supabase, project, opportunity)
         if not is_valid:
-            update_opportunity(supabase, opportunity["id"], {"status": "ignored"})
+            # Only auto-ignore on a drastic drop (e.g. post edited/deleted).
+            # Borderline re-score drift stays visible in the review list.
+            if ignore_reason:
+                update_opportunity(supabase, opportunity["id"], {"status": "ignored"})
             raise HTTPException(status_code=422, detail="Opportunity no longer meets the relevance threshold.")
 
     ensure_default_prompts(supabase, project["id"])

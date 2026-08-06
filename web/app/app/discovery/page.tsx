@@ -17,7 +17,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import type { Opportunity } from "@/lib/api";
-import { getScanHistory, type ScanRun } from "@/lib/api/discovery";
+import { getPlatformAvailability, getScanHistory, type ScanRun } from "@/lib/api/discovery";
 import { sourceLabel } from "@/lib/opportunity";
 import { isHighIntentOpportunity, opportunityDedupKey } from "@/lib/opportunity-insights";
 import { useSelectedProjectId } from "@/hooks/use-selected-project";
@@ -85,6 +85,7 @@ export default function DiscoveryPage() {
   const [highIntentOnly, setHighIntentOnly] = useState(false);
   const [showDuplicates, setShowDuplicates] = useState(false);
   const [scanHistory, setScanHistory] = useState<ScanRun[]>([]);
+  const [unavailablePlatforms, setUnavailablePlatforms] = useState<Record<string, string>>({});
 
   // Inbox state: explicit row selection, bulk checkboxes, last-visit marker.
   const [selectedOppId, setSelectedOppId] = useState<number | null>(null);
@@ -107,6 +108,25 @@ export default function DiscoveryPage() {
       void refreshScanHistory();
     }
   }, [token, project?.id]);
+
+  useEffect(() => {
+    if (!token) {
+      return;
+    }
+    getPlatformAvailability(token)
+      .then((availability) => {
+        const unavailable: Record<string, string> = {};
+        for (const [id, info] of Object.entries(availability.platforms)) {
+          if (!info.available && info.reason) {
+            unavailable[id] = info.reason;
+          }
+        }
+        setUnavailablePlatforms(unavailable);
+      })
+      .catch(() => {
+        setUnavailablePlatforms({});
+      });
+  }, [token]);
 
   async function refreshScanHistory() {
     if (!token || !project?.id) {
@@ -346,6 +366,7 @@ export default function DiscoveryPage() {
               onScan={(platforms) => void scan.runScan(platforms)}
               disabled={scanBusy}
               scanning={scanBusy}
+              unavailablePlatforms={unavailablePlatforms}
             />
           </div>
         }

@@ -1,7 +1,9 @@
 """Template-based LLM fallback provider — works without any API key.
 
-Ensures the platform never crashes when no paid API is configured.
-Uses prompt heuristics to select the appropriate response template.
+DEV/TEST ONLY: this provider synthesizes JSON with no real AI. It may only be
+invoked when ``LLM_ALLOW_TEMPLATE_FALLBACK`` is explicitly enabled; otherwise
+``chat_json``/``chat_text`` raise ``LLMConfigError`` instead of producing
+fake output.
 """
 
 from __future__ import annotations
@@ -11,7 +13,8 @@ import logging
 import re
 from typing import Any
 
-from app.services.infrastructure.llm.providers._registry import register
+from app.core.exceptions import LLMConfigError
+from app.services.infrastructure.llm.providers._registry import register, template_fallback_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +42,19 @@ class TemplateProvider:
     @property
     def is_configured(self) -> bool:
         return True
+
+    def _ensure_enabled(self) -> None:
+        """Defense in depth: never emit synthetic output unless explicitly allowed.
+
+        Even if TemplateProvider ends up in a provider list or is constructed
+        directly, refuse to serve fake data when LLM_ALLOW_TEMPLATE_FALLBACK is
+        not explicitly enabled.
+        """
+        if not template_fallback_enabled():
+            raise LLMConfigError(
+                "TemplateProvider requires LLM_ALLOW_TEMPLATE_FALLBACK=true "
+                "(dev/test only). No real LLM provider is configured."
+            )
 
     def _extract_text(self, messages: list[dict[str, str]]) -> str:
         """Flatten messages into a single text block."""
@@ -190,6 +206,7 @@ class TemplateProvider:
         *,
         temperature: float = 0.2,
     ) -> dict[str, Any] | list[Any] | None:
+        self._ensure_enabled()
         text = self._extract_text(messages)
         use_case = self._detect_use_case(text)
         result = self._render_json(use_case, text)
@@ -203,6 +220,7 @@ class TemplateProvider:
         temperature: float = 0.7,
         max_tokens: int = 2048,
     ) -> str | None:
+        self._ensure_enabled()
         text = self._extract_text(messages)
         use_case = self._detect_use_case(text)
         result = self._render_json(use_case, text)

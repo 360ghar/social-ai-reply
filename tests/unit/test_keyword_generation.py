@@ -1,7 +1,30 @@
 """Unit tests for structured keyword generation and AI payload parsing."""
 
+from unittest.mock import patch
+
+import pytest
+
 from app.services.product.copilot import ProductCopilot
 from app.services.product.relevance import split_csv_terms
+
+
+@pytest.fixture(autouse=True)
+def _force_deterministic_keyword_path():
+    """Stub the LLM so keyword generation is deterministic and offline.
+
+    ``generate_keywords`` first asks an LLM for keywords and falls back to a
+    deterministic heuristic extractor when the LLM returns nothing. These tests
+    target that heuristic/canonicalization pipeline (specific multiword phrase
+    retention, ambiguous-term filtering, audience-clause canonicalization), so
+    the real Gemini call must not be made: its output is non-deterministic and
+    made these assertions flaky. Returning ``None`` simulates an LLM that
+    returned nothing and exercises exactly the code path the tests assert on.
+    """
+    with patch(
+        "app.services.product.copilot.keyword.LLMClient.call",
+        return_value=None,
+    ):
+        yield
 
 
 def _make_brand(**overrides):

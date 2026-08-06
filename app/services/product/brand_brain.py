@@ -7,6 +7,7 @@ import re
 from collections import Counter
 from typing import Any
 
+from app.core.exceptions import LLMConfigError
 from app.db.tables.company import update_company
 from app.services.infrastructure.llm.service import LLMService
 from app.services.product.brand_brain_crawler import BrandBrainCrawler
@@ -187,6 +188,8 @@ class BrandBrain:
                 "common_keywords": _to_list(result.get("common_keywords")),
                 "tone_of_voice": result.get("tone_of_voice", ""),
             }
+        except LLMConfigError:
+            raise
         except Exception:
             logger.exception("LLM extraction failed")
             return None
@@ -210,6 +213,8 @@ class BrandBrain:
         logger.info("Analyzing homepage for %s", website_url)
         try:
             homepage_analysis = self.analyzer.analyze_website(website_url)
+        except LLMConfigError:
+            raise
         except Exception:
             logger.exception("Homepage analysis failed for %s", website_url)
             homepage_analysis = None

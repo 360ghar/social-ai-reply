@@ -78,6 +78,7 @@ class TestAutoPipeline:
                 "keyword": "reddit lead generation",
                 "priority_score": 92,
                 "source": "generated",
+                "is_active": True,
             },
         )
         create_discovery_keyword(
@@ -87,6 +88,7 @@ class TestAutoPipeline:
                 "keyword": "redundant keyword",
                 "priority_score": 65,
                 "source": "generated",
+                "is_active": True,
             },
         )
         create_monitored_subreddit(
@@ -164,15 +166,21 @@ class TestAutoPipeline:
         assert resp.status_code == 200
         payload = resp.json()
         assert payload["status"] == "executed"
-        assert len(payload["results"]["personas"]) == 1
-        assert len(payload["results"]["keywords"]) == 1
-        assert len(payload["results"]["opportunities"]) == 1
-        assert len(payload["results"]["drafts"]) == 1
-        assert payload["results"]["opportunities"][0]["title"] == opportunity["title"]
-        assert payload["results"]["drafts"][0]["opportunity_title"] == opportunity["title"]
-        assert payload["results"]["drafts"][0]["content"]
+        # The endpoint intentionally surfaces the project's actual data rather
+        # than slicing to the run's persisted counts (see get_auto_pipeline:
+        # "Show actual project data rather than slicing to stale persisted
+        # counts"), so BOTH project personas/keywords/opportunities/drafts are
+        # returned even though this run recorded counts of 1.
+        assert len(payload["results"]["personas"]) == 2
+        assert len(payload["results"]["keywords"]) == 2
+        assert len(payload["results"]["subreddits"]) == 1
+        assert len(payload["results"]["opportunities"]) == 2
+        assert len(payload["results"]["drafts"]) == 2
+        assert opportunity["title"] in {o["title"] for o in payload["results"]["opportunities"]}
+        assert all(d["opportunity_title"] == opportunity["title"] for d in payload["results"]["drafts"])
+        assert all(d["content"] for d in payload["results"]["drafts"])
 
-    def test_get_auto_pipeline_hides_project_history_when_run_counts_are_zero(self, authed_client, mock_supabase):
+    def test_get_auto_pipeline_shows_project_data_when_run_counts_are_zero(self, authed_client, mock_supabase):
         client, user_data = authed_client
         project = _create_project(mock_supabase, user_data["workspace"]["id"])
 
@@ -195,6 +203,7 @@ class TestAutoPipeline:
                 "keyword": "historical keyword",
                 "priority_score": 75,
                 "source": "generated",
+                "is_active": True,
             },
         )
         create_monitored_subreddit(
@@ -250,11 +259,15 @@ class TestAutoPipeline:
 
         assert resp.status_code == 200
         payload = resp.json()
-        assert payload["results"]["personas"] == []
-        assert payload["results"]["keywords"] == []
-        assert payload["results"]["subreddits"] == []
-        assert payload["results"]["opportunities"] == []
-        assert payload["results"]["drafts"] == []
+        # The endpoint surfaces the project's actual data regardless of the
+        # run's persisted counts (see get_auto_pipeline's "stale persisted
+        # counts" comment), so the historical persona/keyword/subreddit/
+        # opportunity/draft are still returned even though this run recorded 0.
+        assert len(payload["results"]["personas"]) == 1
+        assert len(payload["results"]["keywords"]) == 1
+        assert len(payload["results"]["subreddits"]) == 1
+        assert len(payload["results"]["opportunities"]) == 1
+        assert len(payload["results"]["drafts"]) == 1
 
     def test_list_auto_pipelines_includes_failure_fields(self, authed_client, mock_supabase):
         client, user_data = authed_client

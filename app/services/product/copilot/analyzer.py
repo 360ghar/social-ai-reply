@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 import httpx
 from bs4 import BeautifulSoup
 
+from app.core.exceptions import LLMConfigError
 from app.services.product.copilot.inference import infer_audience, infer_business_domain, infer_cta
 from app.services.product.copilot.llm_client import LLMClient
 
@@ -189,6 +190,8 @@ def _structured_brand_analysis(llm: LLMClient, text: str, fallback_name: str) ->
             voice_notes=payload.get("voice_notes") or "Helpful, grounded, and specific.",
             business_domain=inferred_domain,
         )
+    except LLMConfigError:
+        raise
     except Exception:
         logger.exception("_structured_brand_analysis legacy fallback also failed")
         return None
@@ -218,6 +221,8 @@ async def _structured_brand_analysis_async(llm: LLMClient, text: str, fallback_n
                 voice_notes=result.voice_notes or "Helpful, grounded, and specific.",
                 business_domain=inferred_domain,
             )
+    except LLMConfigError:
+        raise
     except Exception as agent_error:
         logger.warning("Pydantic AI brand analysis agent failed, falling back to legacy: %s", agent_error)
 
@@ -256,6 +261,8 @@ async def _structured_brand_analysis_async(llm: LLMClient, text: str, fallback_n
             voice_notes=payload.get("voice_notes") or "Helpful, grounded, and specific.",
             business_domain=inferred_domain,
         )
+    except LLMConfigError:
+        raise
     except Exception:
         logger.exception("_structured_brand_analysis_async legacy fallback also failed")
         return None

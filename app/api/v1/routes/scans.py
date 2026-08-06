@@ -41,7 +41,7 @@ def _run_scan_background(
 
     if _log_ctx:
         _cv.bind_contextvars(**{k: v for k, v in _log_ctx.items() if v is not None})
-    from app.db.tables.discovery import count_opportunities_for_project, get_scan_run_by_id, update_scan_run
+    from app.db.tables.discovery import get_scan_run_by_id, update_scan_run
 
     platforms = platforms or _requested_platforms(payload)
     posts_scanned = 0
@@ -78,6 +78,8 @@ def _run_scan_background(
                 opportunities_found += int(platform_result.get("opportunities_found") or 0)
                 if platform_result.get("error"):
                     branch_errors.append(str(platform_result["error"])[:180])
+                if platform_result.get("note"):
+                    branch_errors.append(str(platform_result["note"])[:180])
             except Exception as exc:  # noqa: BLE001
                 logger.exception("Platform scan branch failed for %s", scan_run_id)
                 branch_errors.append(f"Platform scan failed: {exc}"[:180])
@@ -94,10 +96,11 @@ def _run_scan_background(
             current = get_scan_run_by_id(db, scan_run_id)
             if current:
                 existing_posts = int(current.get("posts_scanned") or 0)
-                existing_opps = int(current.get("opportunities_found") or 0)
                 final_posts = max(posts_scanned, existing_posts)
-                saved_visible_opps = count_opportunities_for_project(db, project["id"], status="new")
-                final_opps = max(opportunities_found, existing_opps, saved_visible_opps)
+                # Per-run actual count — NOT the cumulative project total or
+                # existing column value. Using max() across those would
+                # inflate scan-run results with stale/global counts.
+                final_opps = opportunities_found
                 update_scan_run(db, scan_run_id, {
                     "status": "completed" if final_posts > 0 or final_opps > 0 else "failed" if branch_errors else "completed",
                     "posts_scanned": final_posts,
@@ -205,6 +208,34 @@ def list_scans(
         return []
     runs = list_scan_runs_for_project(supabase, proj["id"], limit=limit)
     return [ScanRunResponse.model_validate(run) for run in runs]
+
+
+@router.get("/scans/platform-availability")
+def platform_availability(
+    current_user: dict = Depends(get_current_user),
+) -> dict:
+    """Report which platforms are usable with the current configuration.
+
+    Configuration-only check (no live API calls). Returns a boolean per
+    platform so the UI can disable unavailable sources instead of silently
+    scanning nothing. Never exposes the actual key value.
+    """
+    from app.core.config import get_settings
+
+    rapidapi_configured = bool(get_settings().rapidapi_key)
+    availability = {
+        "reddit": {"available": True, "reason": None},
+        "hackernews": {"available": True, "reason": None},
+        "github": {"available": True, "reason": None},
+        "indiehackers": {"available": True, "reason": None},
+        "linkedin": {"available": True, "reason": None},
+        "instagram": {"available": True, "reason": None},
+        "twitter": {
+            "available": rapidapi_configured,
+            "reason": None if rapidapi_configured else "Requires a RapidAPI key — contact admin.",
+        },
+    }
+    return {"platforms": availability, "rapidapi_configured": rapidapi_configured}
 
 
 @router.get("/scans/{scan_id}", response_model=ScanRunResponse)
@@ -325,3 +356,4 @@ async def platform_health(
         }
 
     return {"platforms": platform_details}
+

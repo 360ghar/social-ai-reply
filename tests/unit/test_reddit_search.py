@@ -10,10 +10,11 @@ from app.services.product.reddit_discovery import RedditDiscoveryService, Search
 def test_search_posts_combines_rss_search_and_subreddit_feed(monkeypatch):
     service = RedditDiscoveryService()
 
+    # Mode A: Reddit /search.rss (live network) — stub so no HTTP is made.
     monkeypatch.setattr(
         service,
-        "_search_posts_via_external_search",
-        lambda keywords, allowed_subreddits=None, limit=20: [
+        "_search_posts_reddit",
+        lambda keywords, subreddits=None, limit=20: [
             RedditPost(
                 post_id="ext123",
                 subreddit="RealEstate",
@@ -44,6 +45,12 @@ def test_search_posts_combines_rss_search_and_subreddit_feed(monkeypatch):
             )
         ],
     )
+    # Mode C only runs when A+B found nothing; keep it offline and inert.
+    monkeypatch.setattr(
+        service,
+        "_search_posts_via_external_search",
+        lambda keywords, allowed_subreddits=None, limit=20: [],
+    )
 
     posts = service.search_posts(
         ["verified property details"],
@@ -58,6 +65,12 @@ def test_search_posts_combines_rss_search_and_subreddit_feed(monkeypatch):
 def test_search_posts_filters_rss_results_to_allowed_subreddits(monkeypatch):
     service = RedditDiscoveryService()
 
+    # Mode A: Reddit /search.rss (live network) — stub so no HTTP is made.
+    monkeypatch.setattr(
+        service,
+        "_search_posts_reddit",
+        lambda keywords, subreddits=None, limit=20: [],
+    )
     monkeypatch.setattr(
         service,
         "_search_posts_via_external_search",
@@ -96,12 +109,11 @@ def test_search_posts_filters_rss_results_to_allowed_subreddits(monkeypatch):
 def test_search_subreddits_derives_candidates_from_external_results(monkeypatch):
     service = RedditDiscoveryService()
 
-    # No longer needed to mock _search_subreddits_rss as it does not exist
-    # monkeypatch.setattr(
-    #     service,
-    #     "_search_subreddits_rss",
-    #     lambda keyword, limit: [],
-    # )
+    # Strategy 1 (Reddit /search.rss) and Strategy 2 (keyword catalog) run
+    # before web search and must be stubbed off so the external-search path is
+    # exercised without any live HTTP.
+    monkeypatch.setattr(service, "_search_subreddits_reddit", lambda keyword, limit=10: [])
+    monkeypatch.setattr(service, "_suggest_subreddits_from_catalog", lambda keyword, limit=10: [])
     monkeypatch.setattr(
         service,
         "_search_web",
@@ -110,16 +122,6 @@ def test_search_subreddits_derives_candidates_from_external_results(monkeypatch)
             SearchResult(url="https://www.reddit.com/r/saas/comments/def456/thread", title="SaaS founders", snippet=""),
             SearchResult(url="https://www.reddit.com/r/AskReddit/comments/ghi789/thread", title="AskReddit", snippet=""),
         ],
-    )
-    monkeypatch.setattr(
-        service,
-        "subreddit_about",
-        lambda subreddit: {
-            "display_name": subreddit,
-            "title": "SaaS" if subreddit.lower() == "saas" else "AskReddit",
-            "public_description": "Software founders discussing growth" if subreddit.lower() == "saas" else "General prompts",
-            "subscribers": 120000 if subreddit.lower() == "saas" else 1000,
-        },
     )
 
     matches = service.search_subreddits("saas growth", limit=2)
@@ -136,6 +138,12 @@ def test_search_posts_returns_empty_when_every_discovery_mode_fails(monkeypatch)
     def raise_feed(subreddit, keywords, limit=20):
         raise BusinessRuleError("subreddit feed unavailable")
 
+    # Mode A hits live Reddit — stub it to fail so the result does not depend
+    # on whether the network/rate-limiter happens to error.
+    def raise_reddit(keywords, subreddits=None, limit=20):
+        raise BusinessRuleError("reddit search.rss unavailable")
+
+    monkeypatch.setattr(service, "_search_posts_reddit", raise_reddit)
     monkeypatch.setattr(service, "_search_posts_via_external_search", raise_rss)
     monkeypatch.setattr(service, "_search_posts_in_subreddit_feed", raise_feed)
 

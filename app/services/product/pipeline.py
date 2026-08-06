@@ -516,9 +516,10 @@ def run_auto_pipeline_background(
                 # during scanning and always fail the Reddit gate — skip them.
                 opp_platform = (opp.get("platform") or "reddit").lower()
                 if opp_platform == "reddit":
-                    is_valid, _score = revalidate_opportunity(db, proj, opp)
+                    is_valid, _score, ignore_reason = revalidate_opportunity(db, proj, opp)
                     if not is_valid:
-                        update_opportunity(db, opp["id"], {"status": "ignored"})
+                        if ignore_reason:
+                            update_opportunity(db, opp["id"], {"status": "ignored"})
                         continue
                 content, rationale, _source_prompt = copilot.generate_reply(
                     opp, brand_dict, prompts,

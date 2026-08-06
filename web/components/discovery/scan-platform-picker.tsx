@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ChevronDown, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -21,16 +21,39 @@ interface ScanPlatformPickerProps {
   onScan: (platforms: string[]) => void;
   disabled?: boolean;
   scanning?: boolean;
+  /** Platforms the backend cannot scan with the current config, keyed by id.
+   *  The value is a tooltip/reason shown in place of the checkbox. */
+  unavailablePlatforms?: Record<string, string>;
 }
 
-export function ScanPlatformPicker({ onScan, disabled, scanning }: ScanPlatformPickerProps) {
+export function ScanPlatformPicker({ onScan, disabled, scanning, unavailablePlatforms = {} }: ScanPlatformPickerProps) {
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set(PLATFORMS.map((platform) => platform.id)));
 
-  const allSelected = selected.size === PLATFORMS.length;
+  // Drop any platform that becomes unavailable (e.g. Twitter when no RapidAPI
+  // key) so we never start a scan that would silently return zero results.
+  useEffect(() => {
+    setSelected((prev) => {
+      const unavailable = new Set(Object.keys(unavailablePlatforms));
+      if ([...unavailable].every((id) => !prev.has(id))) {
+        return prev;
+      }
+      const next = new Set(prev);
+      for (const id of unavailable) {
+        next.delete(id);
+      }
+      return next;
+    });
+  }, [unavailablePlatforms]);
+
+  const selectablePlatforms = PLATFORMS.filter((platform) => !(platform.id in unavailablePlatforms));
+  const allSelected = selected.size === selectablePlatforms.length;
   const noneSelected = selected.size === 0;
 
   function togglePlatform(id: string) {
+    if (id in unavailablePlatforms) {
+      return;
+    }
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(id)) {
@@ -46,7 +69,7 @@ export function ScanPlatformPicker({ onScan, disabled, scanning }: ScanPlatformP
     if (allSelected) {
       setSelected(new Set());
     } else {
-      setSelected(new Set(PLATFORMS.map((p) => p.id)));
+      setSelected(new Set(selectablePlatforms.map((p) => p.id)));
     }
   }
 
@@ -93,24 +116,35 @@ export function ScanPlatformPicker({ onScan, disabled, scanning }: ScanPlatformP
 
         {/* Individual platform rows */}
         <div className="py-1">
-          {PLATFORMS.map((platform) => (
-            <label
-              key={platform.id}
-              className={cn(
-                "flex cursor-pointer items-center gap-3 px-4 py-2 text-sm",
-                "hover:bg-muted/50 transition-colors"
-              )}
-            >
-              <input
-                type="checkbox"
-                checked={selected.has(platform.id)}
-                onChange={() => togglePlatform(platform.id)}
-                className="h-4 w-4 rounded border-border accent-primary"
-              />
-              <PlatformIcon platform={platform.id} className="shrink-0" />
-              <span>{platform.label}</span>
-            </label>
-          ))}
+          {PLATFORMS.map((platform) => {
+            const unavailableReason = unavailablePlatforms[platform.id];
+            const isUnavailable = Boolean(unavailableReason);
+            return (
+              <label
+                key={platform.id}
+                title={unavailableReason}
+                className={cn(
+                  "flex items-center gap-3 px-4 py-2 text-sm",
+                  isUnavailable
+                    ? "cursor-not-allowed opacity-50"
+                    : "cursor-pointer hover:bg-muted/50 transition-colors"
+                )}
+              >
+                <input
+                  type="checkbox"
+                  checked={selected.has(platform.id)}
+                  disabled={isUnavailable}
+                  onChange={() => togglePlatform(platform.id)}
+                  className="h-4 w-4 rounded border-border accent-primary"
+                />
+                <PlatformIcon platform={platform.id} className="shrink-0" />
+                <span>{platform.label}</span>
+                {isUnavailable ? (
+                  <span className="ml-auto truncate text-[11px] text-muted-foreground">{unavailableReason}</span>
+                ) : null}
+              </label>
+            );
+          })}
         </div>
 
         {/* Start scan button */}

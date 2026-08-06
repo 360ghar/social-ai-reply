@@ -7,12 +7,13 @@ Supported providers:
 - claude (optional)
 - qwen / deepseek / glm / llama (optional OpenAI-compatible endpoints)
 - ollama (auto-detected when OLLAMA_BASE_URL is configured)
-- template (always available, no API key required)
+- template (dev/test only — included only when LLM_ALLOW_TEMPLATE_FALLBACK=true)
 """
 
 from __future__ import annotations
 
 import logging
+import os
 from typing import TYPE_CHECKING
 
 from app.core.config import get_settings
@@ -31,6 +32,16 @@ def register(name: str, cls: type) -> None:
     if name in _REGISTRY and _REGISTRY[name] is not cls:
         logger.warning("LLM provider %r re-registered: %s -> %s", name, _REGISTRY[name].__name__, cls.__name__)
     _REGISTRY[name] = cls
+
+
+def template_fallback_enabled() -> bool:
+    """True only when LLM_ALLOW_TEMPLATE_FALLBACK is explicitly enabled.
+
+    TemplateProvider is a dev/test placeholder that synthesizes JSON. It must
+    never be treated as a configured real provider (or routed to on failure)
+    unless this flag is explicitly set to true.
+    """
+    return str(os.environ.get("LLM_ALLOW_TEMPLATE_FALLBACK", "")).lower() in ("1", "true", "yes")
 
 
 def _build_provider(name: str, settings) -> LLMProvider | None:
@@ -57,9 +68,15 @@ def get_provider(name: str | None = None) -> LLMProvider:
     if name is None:
         fallback_names = parse_provider_list(settings.llm_fallback_providers)
         if fallback_names:
-            fallback_names.extend(name for name in _REGISTRY if name not in fallback_names)
+            fallback_names.extend(n for n in _REGISTRY if n not in fallback_names)
         else:
             fallback_names = list(_REGISTRY)
+        # TemplateProvider is never a legitimate automatic fallback — it is a
+        # dev/test placeholder that must only be used via explicit, flag-gated
+        # paths (see LLMService.__init__ and LLMRouter). If it were returned
+        # here, LLMService would treat it as a real provider (is_configured=True)
+        # and persist synthetic data without any warning.
+        fallback_names = [n for n in fallback_names if n != "template"]
 
         for fallback_name in fallback_names:
             if fallback_name == provider_name:
@@ -80,11 +97,17 @@ def get_configured_providers() -> dict[str, LLMProvider]:
     """Return all providers that have valid credentials configured.
 
     Used by VisibilityRunner to call multiple models.
+
+    TemplateProvider is excluded unless LLM_ALLOW_TEMPLATE_FALLBACK is
+    explicitly enabled — it needs no API key, so it would otherwise always
+    appear "configured" and get routed to on any real-provider hiccup.
     """
     settings = get_settings()
     result: dict[str, LLMProvider] = {}
 
     for name, _cls in _REGISTRY.items():
+        if name == "template" and not template_fallback_enabled():
+            continue
         try:
             instance = _build_provider(name, settings)
             if instance is not None:

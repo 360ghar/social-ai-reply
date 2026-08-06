@@ -89,6 +89,17 @@ export async function getScanHistory(token: string, projectId: number, limit = 5
   );
 }
 
+export type PlatformAvailability = {
+  platforms: Record<string, { available: boolean; reason?: string | null }>;
+  rapidapi_configured: boolean;
+};
+
+export async function getPlatformAvailability(token: string) {
+  return apiRequest<PlatformAvailability>(
+    "/v1/scans/platform-availability", { headers: { Authorization: `Bearer ${token}` } }
+  );
+}
+
 export async function getOpportunities(token: string, projectId: number, status?: string, limit?: number) {
   const params = new URLSearchParams({ project_id: String(projectId) });
   if (status) params.set("status", status);

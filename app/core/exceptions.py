@@ -62,5 +62,16 @@ class ValidationError(AppError):
     detail = "Validation error."
 
 
+class LLMConfigError(AppError):
+    """Raised when no LLM provider can serve a request.
+
+    Used instead of silently returning synthetic/empty data when every real
+    provider failed and template fallback is not explicitly enabled.
+    """
+
+    status_code = 503
+    detail = "No LLM provider is available. Configure an LLM API key or enable template fallback."
+
+
 # Backwards-compatible alias for any external consumers
 AppException = AppError

@@ -198,6 +198,7 @@ def run_platform_scan(
     # we always spin up a fresh event loop via asyncio.run(), wrapped with a
     # hard wall-clock timeout so a hung API call can never block forever.
     total_timeout_seconds = 180 if "reddit" in platforms else 90
+    scan_notes: list[str] = []
     try:
         import concurrent.futures as _cf
         with _cf.ThreadPoolExecutor(max_workers=1, thread_name_prefix="platform_scan") as pool:
@@ -208,12 +209,16 @@ def run_platform_scan(
             posts = future.result(timeout=total_timeout_seconds)
     except _cf.TimeoutError:
         logger.warning(
-            "Platform scan timed out after %ds — returning zero results",
+            "Platform scan timed out after %ds for platforms %s — returning zero results",
             total_timeout_seconds,
+            platforms,
+        )
+        scan_notes.append(
+            f"Platform scan timed out after {total_timeout_seconds}s for: {', '.join(platforms)}"
         )
         posts = []
     except Exception as e:
-        logger.error("Platform scan failed: %s", e)
+        logger.error("Platform scan failed for platforms %s: %s", platforms, e)
         return {"error": str(e), "opportunities_found": 0}
 
     # Score and filter posts
@@ -323,4 +328,5 @@ def run_platform_scan(
         "platforms_scanned": platforms,
         "posts_scanned": posts_scanned,
         "opportunities_found": opportunities_found,
+        **({"note": "; ".join(scan_notes)} if scan_notes else {}),
     }

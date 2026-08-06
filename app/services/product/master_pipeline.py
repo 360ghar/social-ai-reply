@@ -1,9 +1,11 @@
 import asyncio
 import hashlib
 import json
+import re
 from collections.abc import AsyncGenerator
 from typing import Any
 
+from app.core.exceptions import LLMConfigError
 from app.services.product.brand_brain import BrandBrain
 from app.services.product.docs import generate_markdown_report
 
@@ -147,6 +149,12 @@ async def run_full_pipeline_stream(url: str, workspace: dict, supabase: Any) -> 
             lambda: brain.analyze_website(url, dict(company_profile), supabase),
         )
         yield _log("Website parsed and intelligence extracted ✓", "success")
+    except LLMConfigError as exc:
+        yield _event({
+            "type": "error",
+            "msg": f"AI analysis failed — {exc}. Skipped report generation to avoid serving placeholder data.",
+        })
+        return
     except Exception as exc:
         yield _log(f"Website crawl failed: {exc}", "warn")
         enriched = company_profile
@@ -403,10 +411,17 @@ async def run_full_pipeline_stream(url: str, workspace: dict, supabase: Any) -> 
         subreddits_response = await loop.run_in_executor(None, lambda: llm.generate(subreddit_prompt))
         # Clean up the response — strip markdown, backticks, bullets etc.
         clean = subreddits_response.strip().strip("`").replace("\n", ",").replace(";", ",")
-        # Remove any "r/" prefix the LLM may have added
-        subreddits = [s.strip().lstrip("r/").strip() for s in clean.split(",") if s.strip()]
-        # Validate: each name must look like a real subreddit (no spaces, no long sentences)
-        subreddits = [s for s in subreddits if s and " " not in s and len(s) < 40][:3]
+        # Remove any "r/" prefix the LLM may have added, plus stray braces/quotes
+        subreddits = [
+            s.strip().lstrip("r/").strip().strip("{}'\"").strip("`")
+            for s in clean.split(",")
+            if s.strip()
+        ]
+        # Validate: each name must be a real Reddit subreddit name — letters,
+        # numbers and underscores, 2-21 chars. Filters out malformed LLM output
+        # like "{", "elevant", "}" so it can never reach the database.
+        subreddit_name_regex = re.compile(r"^[A-Za-z0-9_]{2,21}$")
+        subreddits = [s for s in subreddits if subreddit_name_regex.match(s)][:3]
         if len(subreddits) < 2:
             subreddits = fallback_subs
     except Exception:

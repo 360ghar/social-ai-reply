@@ -3,9 +3,15 @@
 
 class TestProjects:
     def test_dashboard_bootstraps_default_project_and_subscription(self, authed_client, mock_supabase):
-        client, _ = authed_client
+        client, user_data = authed_client
         # Clear any existing projects
         mock_supabase.table("projects").delete().execute()
+        # The default project is created at registration time (auth.py calls
+        # ensure_default_project), not lazily on GET. The authed_client fixture
+        # inserts the user directly via DB helpers, so simulate the
+        # registration-time bootstrap before hitting the dashboard.
+        from app.api.v1.deps import ensure_default_project
+        ensure_default_project(mock_supabase, user_data["workspace"])
 
         resp = client.get("/v1/dashboard")
         assert resp.status_code == 200
@@ -52,8 +58,11 @@ class TestProjects:
         assert resp.status_code == 401
 
     def test_auto_pipeline_list_bootstraps_default_project(self, authed_client, mock_supabase):
-        client, _ = authed_client
+        client, user_data = authed_client
         mock_supabase.table("projects").delete().execute()
+        # Same registration-time bootstrap simulation as the dashboard test.
+        from app.api.v1.deps import ensure_default_project
+        ensure_default_project(mock_supabase, user_data["workspace"])
 
         resp = client.get("/v1/auto-pipeline")
         assert resp.status_code == 200

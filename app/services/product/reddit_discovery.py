@@ -58,6 +58,16 @@ _SUBREDDIT_CACHE_TTL = 900.0
 _MAX_TOTAL_FEED_REQUESTS = 30  # max Reddit HTTP requests per search_posts() call
 _SEARCH_TIMEOUT_SECONDS = 180  # 3-minute wall-clock cap for search_posts()
 
+# Cap the sleep between transient (5xx/connection) retries. Reddit's public
+# endpoints can return a large Retry-After header; honoring it verbatim (the
+# shared budget caps it at 30s) makes a single discovery request stall 30s+
+# while the Next.js dev proxy waits, surfacing as an intermittent 500 on
+# "Find sources". Discovery is best-effort — fail fast and fall through to the
+# zero-HTTP fallbacks (keyword catalog) instead of burning the request on one
+# retry sleep. 429s are NOT retried at all (Reddit's window is ~60s, so a short
+# retry never succeeds).
+_DISCOVERY_RETRY_BACKOFF_CAP_SECONDS = 2.0
+
 # Shared across all RedditDiscoveryService instances (the scanner creates one
 # per subreddit) AND every other module that hits reddit.com (e.g.
 # account_safety.py's shadowban checks) — see http_budget.shared_reddit_budget.
@@ -650,9 +660,11 @@ class RedditDiscoveryService:
         )
         import threading
 
-        # Use a short timeout for this non-critical fallback.  When the LLM
+        # Use a bounded timeout for this non-critical fallback.  When the LLM
         # is rate-limited the provider retries for ~60s — far too long for a
-        # discovery fallback.  Cap at 8s so we fail fast and reach Strategy 3.
+        # discovery fallback.  Cap at 25s: Gemini typically answers in 6-8s, so
+        # this gives headroom above normal latency while still failing fast on
+        # a genuinely stuck call, then reaching Strategy 3.
         result_holder: list[str | None] = [None]
         error_holder: list[Exception | None] = [None]
 
@@ -669,10 +681,10 @@ class RedditDiscoveryService:
 
         t = threading.Thread(target=_call_llm, daemon=True)
         t.start()
-        t.join(timeout=8)
+        t.join(timeout=25)
 
         if t.is_alive():
-            log.info("LLM subreddit suggestion timed out after 8s — skipping")
+            log.info("LLM subreddit suggestion timed out after 25s — skipping")
             return []
         if error_holder[0]:
             log.warning("LLM subreddit suggestion failed: %s", error_holder[0])
@@ -1357,15 +1369,26 @@ class RedditDiscoveryService:
                 _HTTP_BUDGET.record_failure(host)
                 if attempt == 1:
                     raise
-                wait = _HTTP_BUDGET.backoff_delay(attempt)
+                wait = min(_HTTP_BUDGET.backoff_delay(attempt), _DISCOVERY_RETRY_BACKOFF_CAP_SECONDS)
                 log.warning("Connection error on %s (attempt %d/2): %s", url, attempt + 1, exc)
                 time.sleep(wait)
                 continue
 
-            if response.status_code in {429, 500, 502, 503, 504}:
+            if response.status_code == 429:
+                # Reddit rate-limit windows are ~60s, so a short retry never
+                # succeeds. Fail fast (record_failure feeds the circuit
+                # breaker) and let discovery fall through to its zero-HTTP
+                # fallbacks instead of stalling the request on one long sleep.
+                _HTTP_BUDGET.record_failure(host)
+                response.raise_for_status()
+
+            if response.status_code in {500, 502, 503, 504}:
                 _HTTP_BUDGET.record_failure(host)
                 if attempt < 1:
-                    wait = _HTTP_BUDGET.backoff_delay(attempt, retry_after=response.headers.get("Retry-After"))
+                    wait = min(
+                        _HTTP_BUDGET.backoff_delay(attempt, retry_after=response.headers.get("Retry-After")),
+                        _DISCOVERY_RETRY_BACKOFF_CAP_SECONDS,
+                    )
                     log.warning(
                         "Transient HTTP %d on %s (attempt %d/2); retrying in %.1fs",
                         response.status_code,

@@ -9,7 +9,10 @@ from typing import TYPE_CHECKING, Any
 from app.core.config import get_settings
 from app.services.infrastructure.llm import providers as _providers_pkg  # noqa: F401 - populates the registry
 from app.services.infrastructure.llm.model_aliases import normalize_model_name, parse_provider_list
-from app.services.infrastructure.llm.providers._registry import get_configured_providers
+from app.services.infrastructure.llm.providers._registry import (
+    get_configured_providers,
+    template_fallback_enabled,
+)
 
 if TYPE_CHECKING:
     from app.services.infrastructure.llm.base import LLMProvider
@@ -137,6 +140,10 @@ class LLMRouter:
             configured = {**configured, "template": TemplateProvider()}
 
         self._providers = configured
+        # Strict permission gate: template is NEVER routed to (even if it is
+        # present in self._providers) unless template fallback is explicitly
+        # allowed. Don't trust "if it's in the list, it's allowed."
+        self._template_allowed = allow_template_fallback or template_fallback_enabled()
         self._primary_provider_name = normalize_model_name(primary_provider_name or settings.llm_provider)
         self._fallback_provider_names = fallback_provider_names or parse_provider_list(settings.llm_fallback_providers)
 
@@ -165,7 +172,13 @@ class LLMRouter:
             *self._fallback_provider_names,
             *configured_order,
         ])
-        return [name for name in requested_order if name in self._providers]
+        # Explicitly drop template from the order unless the permission flag is
+        # on — this is the strict fallback-selection check (defense in depth
+        # beyond simply not having template in the configured list).
+        return [
+            name for name in requested_order
+            if name in self._providers and (name != "template" or self._template_allowed)
+        ]
 
     def call_text(
         self,
