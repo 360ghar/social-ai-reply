@@ -12,17 +12,23 @@ async def _hung_scan(seconds: float) -> list[dict]:
 
 def test_run_scan_bounded_returns_at_deadline_when_background_hangs(caplog):
     total_timeout = 0.3
+    # Keep the simulated hang only marginally longer than the deadline (not a
+    # long sleep): the early-return behavior is still proven (result arrives at
+    # ~0.3s while the coroutine is still "hung"), but the abandoned background
+    # thread finishes quickly and doesn't delay test teardown — executor
+    # threads are non-daemon, so pytest's process exit blocks on them.
+    hang_seconds = 2.0
     start = time.monotonic()
     with caplog.at_level(logging.WARNING, logger="app.services.product.platform_scanner"):
         result, timed_out, error = _run_scan_bounded(
-            _hung_scan(60),
+            _hung_scan(hang_seconds),
             platforms=["twitter"],
             total_timeout_seconds=total_timeout,
         )
     elapsed = time.monotonic() - start
 
     # Returns at approximately the documented deadline, NOT after the hung
-    # background coroutine (which sleeps 60s) finishes.
+    # background coroutine (which sleeps hang_seconds) finishes.
     assert elapsed < total_timeout + 1.0
     assert timed_out is True
     assert result is None
