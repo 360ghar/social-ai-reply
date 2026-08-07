@@ -205,6 +205,7 @@ class TemplateProvider:
         messages: list[dict[str, str]],
         *,
         temperature: float = 0.2,
+        timeout: float | None = None,
     ) -> dict[str, Any] | list[Any] | None:
         self._ensure_enabled()
         text = self._extract_text(messages)
@@ -219,6 +220,7 @@ class TemplateProvider:
         *,
         temperature: float = 0.7,
         max_tokens: int = 2048,
+        timeout: float | None = None,
     ) -> str | None:
         self._ensure_enabled()
         text = self._extract_text(messages)

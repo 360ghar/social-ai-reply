@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useMemo, useState } from "react";
 import { ChevronDown, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -37,27 +37,25 @@ export function ScanPlatformPicker({
   unavailablePlatforms = {},
 }: ScanPlatformPickerProps) {
   const [open, setOpen] = useState(false);
+  // `selected` is the USER's explicit choice and is intentionally NOT filtered
+  // by current availability. Platforms that temporarily become unavailable
+  // (e.g. a failed availability check marks everything unavailable) stay in
+  // this set, so when they come back the selection is restored instead of the
+  // picker being left permanently disabled.
   const [selected, setSelected] = useState<Set<string>>(() => new Set(PLATFORMS.map((platform) => platform.id)));
 
-  // Drop any platform that becomes unavailable (e.g. Twitter when no RapidAPI
-  // key) so we never start a scan that would silently return zero results.
-  useEffect(() => {
-    setSelected((prev) => {
-      const unavailable = new Set(Object.keys(unavailablePlatforms));
-      if ([...unavailable].every((id) => !prev.has(id))) {
-        return prev;
-      }
-      const next = new Set(prev);
-      for (const id of unavailable) {
-        next.delete(id);
-      }
-      return next;
-    });
-  }, [unavailablePlatforms]);
+  // Effective selection = user's chosen platforms minus any that are currently
+  // unavailable. This is what is displayed, toggled by "All sources", and sent
+  // on scan — it changes with availability but the user's intent (`selected`)
+  // survives the transition.
+  const effectiveSelected = useMemo(() => {
+    const unavailable = new Set(Object.keys(unavailablePlatforms));
+    return new Set([...selected].filter((id) => !unavailable.has(id)));
+  }, [selected, unavailablePlatforms]);
 
   const selectablePlatforms = PLATFORMS.filter((platform) => !(platform.id in unavailablePlatforms));
-  const allSelected = selected.size === selectablePlatforms.length;
-  const noneSelected = selected.size === 0;
+  const allSelected = selectablePlatforms.length > 0 && effectiveSelected.size === selectablePlatforms.length;
+  const noneSelected = effectiveSelected.size === 0;
 
   function togglePlatform(id: string) {
     if (id in unavailablePlatforms) {
@@ -83,7 +81,7 @@ export function ScanPlatformPicker({
   }
 
   function handleStartScan() {
-    const platforms = Array.from(selected);
+    const platforms = Array.from(effectiveSelected);
     setOpen(false);
     onScan(platforms);
   }
@@ -141,7 +139,7 @@ export function ScanPlatformPicker({
               >
                 <input
                   type="checkbox"
-                  checked={selected.has(platform.id)}
+                  checked={effectiveSelected.has(platform.id)}
                   disabled={isUnavailable}
                   onChange={() => togglePlatform(platform.id)}
                   className="h-4 w-4 rounded border-border accent-primary"
@@ -165,9 +163,9 @@ export function ScanPlatformPicker({
             onClick={handleStartScan}
           >
             {availabilityLoading ? "Checking availability…" : "Start scan"}
-            {!availabilityLoading && selected.size > 0 && (
+            {!availabilityLoading && effectiveSelected.size > 0 && (
               <span className="ml-1.5 text-xs opacity-80">
-                ({selected.size} platform{selected.size !== 1 ? "s" : ""})
+                ({effectiveSelected.size} platform{effectiveSelected.size !== 1 ? "s" : ""})
               </span>
             )}
           </Button>

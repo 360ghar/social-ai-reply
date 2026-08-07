@@ -56,16 +56,26 @@ class OpenAIProvider:
         messages: list[dict[str, str]],
         *,
         temperature: float = 0.2,
+        timeout: float | None = None,
     ) -> dict[str, Any] | list[Any] | None:
         try:
+            # When a timeout is requested, disable the SDK's internal retries
+            # (max_retries=0) so retry_http — with its wall-clock deadline —
+            # is the only thing retrying; otherwise the SDK could retry for far
+            # longer than the caller's budget after the request timed out.
+            call_kwargs: dict[str, Any] = {}
+            if timeout is not None:
+                call_kwargs = {"timeout": timeout, "max_retries": 0}
             resp = retry_http(
                 lambda: self._client.chat.completions.create(
                     model=self._model,
                     messages=messages,
                     temperature=temperature,
                     max_tokens=1500,
+                    **call_kwargs,
                 ),
                 provider_name="OpenAI",
+                timeout=timeout,
             )
             text = resp.choices[0].message.content if resp.choices else None
             return parse_json_payload(text) if text else None
@@ -79,16 +89,22 @@ class OpenAIProvider:
         *,
         temperature: float = 0.7,
         max_tokens: int = 2048,
+        timeout: float | None = None,
     ) -> str | None:
         try:
+            call_kwargs: dict[str, Any] = {}
+            if timeout is not None:
+                call_kwargs = {"timeout": timeout, "max_retries": 0}
             resp = retry_http(
                 lambda: self._client.chat.completions.create(
                     model=self._model,
                     messages=messages,
                     temperature=temperature,
                     max_tokens=max_tokens,
+                    **call_kwargs,
                 ),
                 provider_name="OpenAI",
+                timeout=timeout,
             )
             return resp.choices[0].message.content if resp.choices else None
         except (httpx.HTTPError, json.JSONDecodeError, ValueError, KeyError) as exc:

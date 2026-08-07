@@ -97,16 +97,22 @@ class _OpenAICompatibleProvider:
         messages: list[dict[str, str]],
         *,
         temperature: float = 0.2,
+        timeout: float | None = None,
     ) -> dict[str, Any] | list[Any] | None:
         try:
+            call_kwargs: dict[str, Any] = {}
+            if timeout is not None:
+                call_kwargs = {"timeout": timeout, "max_retries": 0}
             resp = retry_http(
                 lambda: self._client.chat.completions.create(
                     model=self._model,
                     messages=messages,
                     temperature=temperature,
                     max_tokens=1500,
+                    **call_kwargs,
                 ),
                 provider_name=self.provider_name,
+                timeout=timeout,
             )
             text = resp.choices[0].message.content if resp.choices else None
             return parse_json_payload(text) if text else None
@@ -120,16 +126,22 @@ class _OpenAICompatibleProvider:
         *,
         temperature: float = 0.7,
         max_tokens: int = 2048,
+        timeout: float | None = None,
     ) -> str | None:
         try:
+            call_kwargs: dict[str, Any] = {}
+            if timeout is not None:
+                call_kwargs = {"timeout": timeout, "max_retries": 0}
             resp = retry_http(
                 lambda: self._client.chat.completions.create(
                     model=self._model,
                     messages=messages,
                     temperature=temperature,
                     max_tokens=max_tokens,
+                    **call_kwargs,
                 ),
                 provider_name=self.provider_name,
+                timeout=timeout,
             )
             return resp.choices[0].message.content if resp.choices else None
         except (httpx.HTTPError, json.JSONDecodeError, ValueError, KeyError, *_openai_compatible_exc_types()) as exc:

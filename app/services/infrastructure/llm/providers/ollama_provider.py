@@ -53,6 +53,7 @@ class OllamaProvider:
         temperature: float = 0.7,
         max_tokens: int = 2048,
         response_format: dict[str, str] | None = None,
+        timeout: float | None = None,
     ) -> dict[str, Any]:
         url = f"{self._base_url}/chat/completions"
         payload: dict[str, Any] = {
@@ -68,7 +69,7 @@ class OllamaProvider:
                 url,
                 json=payload,
                 headers={"Authorization": f"Bearer {self._api_key}"},
-                timeout=httpx.Timeout(30.0, connect=10.0),
+                timeout=timeout or httpx.Timeout(30.0, connect=10.0),
             )
             resp.raise_for_status()
             return resp.json()
@@ -88,12 +89,14 @@ class OllamaProvider:
         messages: list[dict[str, str]],
         *,
         temperature: float = 0.2,
+        timeout: float | None = None,
     ) -> dict[str, Any] | list[Any] | None:
         try:
             data = self._post_chat(
                 messages,
                 temperature=temperature,
                 response_format={"type": "json_object"},
+                timeout=timeout,
             )
             text = data.get("choices", [{}])[0].get("message", {}).get("content")
             return parse_json_payload(text) if text else None
@@ -109,12 +112,14 @@ class OllamaProvider:
         *,
         temperature: float = 0.7,
         max_tokens: int = 2048,
+        timeout: float | None = None,
     ) -> str | None:
         try:
             data = self._post_chat(
                 messages,
                 temperature=temperature,
                 max_tokens=max_tokens,
+                timeout=timeout,
             )
             return data.get("choices", [{}])[0].get("message", {}).get("content")
         except RuntimeError:

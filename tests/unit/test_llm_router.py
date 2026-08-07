@@ -36,8 +36,9 @@ class FakeProvider:
         *,
         temperature: float = 0.7,
         max_tokens: int = 2048,
+        timeout: float | None = None,
     ) -> str | None:
-        del temperature, max_tokens
+        del temperature, max_tokens, timeout
         self.text_calls.append(messages)
         if self.raises:
             raise RuntimeError(f"{self._name} failed")
@@ -48,8 +49,9 @@ class FakeProvider:
         messages: list[dict[str, str]],
         *,
         temperature: float = 0.2,
+        timeout: float | None = None,
     ) -> dict[str, Any] | list[Any] | None:
-        del temperature
+        del temperature, timeout
         self.json_calls.append(messages)
         if self.raises:
             raise RuntimeError(f"{self._name} failed")

@@ -370,6 +370,11 @@ export default function DiscoveryPage() {
 
   const scanBusy = scan.scanning || scan.scanRunning;
 
+  // Platforms the backend can currently scan. Used by the empty-state "Run
+  // scan" action so it goes through the SAME availability filtering as
+  // ScanPlatformPicker instead of scanning every platform unconditionally.
+  const availablePlatformIds = PLATFORM_IDS.filter((id) => !(id in unavailablePlatforms));
+
   return (
     <div className="grid gap-8">
       <PageHeader
@@ -569,7 +574,11 @@ export default function DiscoveryPage() {
           onGenerateReply={(opp) => void handleGenerateReply(opp)}
           onApprove={(opp) => void handleApprove(opp)}
           onIgnore={(opp) => void handleIgnore(opp)}
-          emptyAction={subreddits.length > 0 ? { label: "Run scan", onClick: () => void scan.runScan() } : undefined}
+          emptyAction={
+            !availabilityLoading && availablePlatformIds.length > 0 && subreddits.length > 0
+              ? { label: "Run scan", onClick: () => void scan.runScan(availablePlatformIds) }
+              : undefined
+          }
         />
       </div>
 

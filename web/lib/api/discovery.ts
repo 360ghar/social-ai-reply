@@ -97,7 +97,7 @@ export type PlatformAvailability = {
 export async function getPlatformAvailability(token: string) {
   // Pass token as the third argument so apiRequest can refresh-and-retry on an
   // expired token instead of throwing — without it the 401-refresh path never
-  // triggers and the caller would (incorrectly) treat every platform as available.
+  // triggers and the caller would fail closed, marking every platform unavailable.
   return apiRequest<PlatformAvailability>(
     "/v1/scans/platform-availability", { headers: { Authorization: `Bearer ${token}` } }, token
   );

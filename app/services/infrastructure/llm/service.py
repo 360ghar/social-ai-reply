@@ -349,11 +349,17 @@ class LLMService:
         max_tokens: int = 2048,
         model_hint: str | None = None,
         platform: str | None = None,
+        timeout: float | None = None,
     ) -> str | None:
         """Call LLM and return raw text response.
 
         When the primary provider returns None or raises, automatically tries
         other configured providers before giving up.
+
+        ``timeout`` (seconds) bounds the total wall-clock time of the call,
+        including provider retries and transport timeouts. It is applied at the
+        provider level so a slow LLM cannot keep retrying in the background
+        after a caller (e.g. a discovery fallback) has given up.
         """
         messages: list[dict[str, str]] = []
         if system_message:
@@ -367,6 +373,7 @@ class LLMService:
                 max_tokens=max_tokens,
                 model_hint=model_hint,
                 platform=platform,
+                timeout=timeout,
             )
             if routed is not None:
                 return str(routed.content)
@@ -376,7 +383,7 @@ class LLMService:
         # Try primary provider
         try:
             result = self._provider.chat_text(
-                messages, temperature=temperature, max_tokens=max_tokens
+                messages, temperature=temperature, max_tokens=max_tokens, timeout=timeout
             )
             if result is not None:
                 return result
@@ -389,7 +396,7 @@ class LLMService:
             try:
                 logger.info("Trying fallback LLM provider %s for call_text", fallback.name)
                 result = fallback.chat_text(
-                    messages, temperature=temperature, max_tokens=max_tokens
+                    messages, temperature=temperature, max_tokens=max_tokens, timeout=timeout
                 )
                 if result is not None:
                     logger.info("Fallback provider %s succeeded for call_text", fallback.name)

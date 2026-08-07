@@ -188,12 +188,18 @@ class LLMRouter:
         max_tokens: int = 2048,
         model_hint: str | None = None,
         platform: str | None = None,
+        timeout: float | None = None,
     ) -> LLMRouteResult | None:
         for provider_name in self._provider_order(model_hint):
             provider = self._providers[provider_name]
             try:
                 optimized = optimize_messages_for_model(messages, provider_name, platform)
-                result = provider.chat_text(optimized, temperature=temperature, max_tokens=max_tokens)
+                result = provider.chat_text(
+                    optimized,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    timeout=timeout,
+                )
                 if result:
                     return LLMRouteResult(provider_name=provider_name, content=result)
                 logger.warning("LLM provider %s returned empty text response.", provider_name)

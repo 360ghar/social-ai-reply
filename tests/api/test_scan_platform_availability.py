@@ -3,11 +3,39 @@
 from types import SimpleNamespace
 
 from app.db.tables.custom_scrapers import CUSTOM_SCRAPERS_TABLE
+from app.db.tables.discovery import create_monitored_subreddit
+from app.db.tables.projects import create_project
 from app.db.tables.user_keys import USER_API_KEYS_TABLE
 
 
 def _mock_settings(rapidapi_key=None):
     return SimpleNamespace(rapidapi_key=rapidapi_key)
+
+
+def _seed_project(mock_supabase, workspace_id: int, *, with_subreddit: bool = False) -> dict:
+    project = create_project(
+        mock_supabase,
+        {
+            "workspace_id": workspace_id,
+            "name": "Availability Project",
+            "slug": "availability-project",
+            "description": "",
+            "is_active": True,
+        },
+    )
+    if with_subreddit:
+        create_monitored_subreddit(
+            mock_supabase,
+            {
+                "project_id": project["id"],
+                "name": "saas",
+                "fit_score": 88,
+                "subscribers": 120000,
+                "description": "SaaS growth conversations",
+                "is_active": True,
+            },
+        )
+    return project
 
 
 def _get_availability(client):
@@ -21,8 +49,11 @@ def test_platform_availability_requires_auth(client):
     assert resp.status_code == 401
 
 
-def test_twitter_unavailable_without_any_config(authed_client, monkeypatch):
-    client, _ = authed_client
+def test_twitter_unavailable_without_any_config(authed_client, mock_supabase, monkeypatch):
+    client, auth = authed_client
+    # Give the workspace a project with a monitored subreddit so Reddit is
+    # considered available — this test is about Twitter config, not Reddit.
+    _seed_project(mock_supabase, auth["workspace"]["id"], with_subreddit=True)
     monkeypatch.setattr("app.core.config.get_settings", lambda: _mock_settings(None))
 
     data = _get_availability(client)
@@ -30,6 +61,26 @@ def test_twitter_unavailable_without_any_config(authed_client, monkeypatch):
     assert data["platforms"]["twitter"]["reason"]
     assert data["rapidapi_configured"] is False
     assert data["platforms"]["reddit"]["available"] is True
+
+
+def test_reddit_unavailable_when_project_has_no_monitored_subreddits(authed_client, mock_supabase, monkeypatch):
+    client, auth = authed_client
+    _seed_project(mock_supabase, auth["workspace"]["id"], with_subreddit=False)
+    monkeypatch.setattr("app.core.config.get_settings", lambda: _mock_settings(None))
+
+    data = _get_availability(client)
+    assert data["platforms"]["reddit"]["available"] is False
+    assert data["platforms"]["reddit"]["reason"]
+
+
+def test_reddit_available_with_active_monitored_subreddit(authed_client, mock_supabase, monkeypatch):
+    client, auth = authed_client
+    _seed_project(mock_supabase, auth["workspace"]["id"], with_subreddit=True)
+    monkeypatch.setattr("app.core.config.get_settings", lambda: _mock_settings(None))
+
+    data = _get_availability(client)
+    assert data["platforms"]["reddit"]["available"] is True
+    assert data["platforms"]["reddit"]["reason"] is None
 
 
 def test_twitter_available_with_global_rapidapi_key(authed_client, monkeypatch):

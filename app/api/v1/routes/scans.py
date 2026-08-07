@@ -242,14 +242,35 @@ def platform_availability(
 
     from app.core.config import get_settings
     from app.db.tables.custom_scrapers import get_custom_scraper_by_platform
+    from app.db.tables.discovery import list_monitored_subreddits_for_project
     from app.db.tables.user_keys import get_user_key
 
     rapidapi_configured = bool(get_settings().rapidapi_key)
     workspace_has_rapidapi_byok = bool(get_user_key(supabase, workspace["id"], "rapidapi"))
     workspace_has_twitter_scraper = bool(get_custom_scraper_by_platform(supabase, workspace["id"], "twitter"))
     twitter_available = rapidapi_configured or workspace_has_rapidapi_byok or workspace_has_twitter_scraper
+
+    # Reddit scanning requires the active project to have at least one active
+    # monitored subreddit — otherwise create_scan() rejects/ skips Reddit with
+    # "Add monitored subreddits before scanning." Report that here so the UI
+    # disables the Reddit source instead of letting a scan silently skip it.
+    active_project = get_active_project(supabase, workspace["id"])
+    reddit_monitored_subreddits = 0
+    if active_project:
+        reddit_monitored_subreddits = sum(
+            1
+            for sub in list_monitored_subreddits_for_project(supabase, active_project["id"])
+            if sub.get("is_active", True)
+        )
+    reddit_available = reddit_monitored_subreddits > 0
+
     availability = {
-        "reddit": PlatformAvailabilityInfo(available=True),
+        "reddit": PlatformAvailabilityInfo(
+            available=reddit_available,
+            reason=None
+            if reddit_available
+            else "No subreddits are being monitored yet — add sources to enable Reddit scanning.",
+        ),
         "hackernews": PlatformAvailabilityInfo(available=True),
         "github": PlatformAvailabilityInfo(available=True),
         "indiehackers": PlatformAvailabilityInfo(available=True),

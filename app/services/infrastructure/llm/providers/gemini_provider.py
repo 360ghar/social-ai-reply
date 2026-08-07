@@ -51,23 +51,24 @@ class GeminiProvider:
     def is_configured(self) -> bool:
         return bool(self._api_key)
 
-    def _post(self, payload: dict[str, Any]) -> httpx.Response:
+    def _post(self, payload: dict[str, Any], timeout: float | None = None) -> httpx.Response:
         """POST to Gemini with retry on transient errors."""
         url = f"{self._api_url}/models/{self._model}:generateContent"
         headers = {"x-goog-api-key": self._api_key}
 
         def _do_post() -> httpx.Response:
-            resp = httpx.post(url, json=payload, headers=headers, timeout=60)
+            resp = httpx.post(url, json=payload, headers=headers, timeout=timeout or 60)
             resp.raise_for_status()
             return resp
 
-        return retry_http(_do_post, provider_name="Gemini", max_retries=2)
+        return retry_http(_do_post, provider_name="Gemini", max_retries=2, timeout=timeout)
 
     def chat_json(
         self,
         messages: list[dict[str, str]],
         *,
         temperature: float = 0.2,
+        timeout: float | None = None,
     ) -> dict[str, Any] | list[Any] | None:
         try:
             prompt = self._format_messages(messages)
@@ -78,7 +79,7 @@ class GeminiProvider:
                     "responseMimeType": "application/json",
                 },
             }
-            resp = self._post(payload)
+            resp = self._post(payload, timeout=timeout)
             data = resp.json()
             candidates = data.get("candidates") or [{}]
             text = (
@@ -98,6 +99,7 @@ class GeminiProvider:
         *,
         temperature: float = 0.7,
         max_tokens: int = 2048,
+        timeout: float | None = None,
     ) -> str | None:
         try:
             prompt = self._format_messages(messages)
@@ -108,7 +110,7 @@ class GeminiProvider:
                     "maxOutputTokens": max_tokens,
                 },
             }
-            resp = self._post(payload)
+            resp = self._post(payload, timeout=timeout)
             data = resp.json()
             candidates = data.get("candidates") or [{}]
             return (
