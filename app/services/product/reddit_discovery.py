@@ -58,6 +58,16 @@ _SUBREDDIT_CACHE_TTL = 900.0
 _MAX_TOTAL_FEED_REQUESTS = 30  # max Reddit HTTP requests per search_posts() call
 _SEARCH_TIMEOUT_SECONDS = 180  # 3-minute wall-clock cap for search_posts()
 
+# LLM subreddit-suggestion budget. Discovery runs up to
+# MAX_DISCOVERY_KEYWORDS (3) sequential queries, each of which can fall
+# through to the slow LLM fallback. The frontend aborts POST requests after
+# 45s (web/lib/api.ts DEFAULT_MUTATION_TIMEOUT_MS), so 3 × 25s would blow past
+# the client timeout and surface as an intermittent 500 on "Find sources".
+# Enforce a per-call cap AND a shared per-instance budget so the whole
+# discovery request stays bounded no matter how many queries reach the LLM.
+_LLM_SUGGESTION_TIMEOUT_SECONDS = 25  # per-call cap
+_LLM_SUGGESTION_TOTAL_BUDGET_SECONDS = 35  # shared across all calls in one request
+
 # Cap the sleep between transient (5xx/connection) retries. Reddit's public
 # endpoints can return a large Retry-After header; honoring it verbatim (the
 # shared budget caps it at 30s) makes a single discovery request stall 30s+
@@ -193,6 +203,11 @@ class RedditDiscoveryService:
         self._duckduckgo_search_url = settings.duckduckgo_search_url
         self._bing_search_url = settings.bing_search_url
         self._reddit_base_url = settings.reddit_base_url.rstrip("/")
+        # Deadline that bounds the total time spent on LLM subreddit
+        # suggestions across every query in a single discovery request
+        # (see _LLM_SUGGESTION_TOTAL_BUDGET_SECONDS). Reset lazily on the
+        # first LLM suggestion call of the request.
+        self._llm_suggestion_deadline: float | None = None
         for reddit_host in _REDDIT_HOSTS:
             _HTTP_BUDGET.set_min_interval(reddit_host, settings.reddit_scrape_min_interval)
         self._client = httpx.Client(
@@ -662,9 +677,10 @@ class RedditDiscoveryService:
 
         # Use a bounded timeout for this non-critical fallback.  When the LLM
         # is rate-limited the provider retries for ~60s — far too long for a
-        # discovery fallback.  Cap at 25s: Gemini typically answers in 6-8s, so
-        # this gives headroom above normal latency while still failing fast on
-        # a genuinely stuck call, then reaching Strategy 3.
+        # discovery fallback.  Cap each call at 25s and, because discovery runs
+        # up to 3 queries sequentially (each able to reach this fallback), cap
+        # the TOTAL across the request via a shared per-instance deadline so the
+        # aggregate never exceeds the frontend's 45s POST abort window.
         result_holder: list[str | None] = [None]
         error_holder: list[Exception | None] = [None]
 
@@ -679,12 +695,21 @@ class RedditDiscoveryService:
             except Exception as exc:  # noqa: BLE001
                 error_holder[0] = exc
 
+        now = time.monotonic()
+        if self._llm_suggestion_deadline is None:
+            self._llm_suggestion_deadline = now + _LLM_SUGGESTION_TOTAL_BUDGET_SECONDS
+        remaining_budget = self._llm_suggestion_deadline - now
+        if remaining_budget <= 0:
+            log.info("LLM subreddit suggestion budget exhausted — skipping")
+            return []
+        timeout = min(_LLM_SUGGESTION_TIMEOUT_SECONDS, remaining_budget)
+
         t = threading.Thread(target=_call_llm, daemon=True)
         t.start()
-        t.join(timeout=25)
+        t.join(timeout=timeout)
 
         if t.is_alive():
-            log.info("LLM subreddit suggestion timed out after 25s — skipping")
+            log.info("LLM subreddit suggestion timed out after %.1fs — skipping", timeout)
             return []
         if error_holder[0]:
             log.warning("LLM subreddit suggestion failed: %s", error_holder[0])

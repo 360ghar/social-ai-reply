@@ -57,6 +57,18 @@ function scanDateLabel(run: ScanRun): string {
   return parsed.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
+// Every platform the backend reports availability for. Used to fail closed
+// (mark all unavailable) when the availability check itself fails.
+const PLATFORM_IDS = [
+  "reddit",
+  "hackernews",
+  "github",
+  "indiehackers",
+  "linkedin",
+  "instagram",
+  "twitter",
+] as const;
+
 export default function DiscoveryPage() {
   const { token } = useAuth();
   const selectedProjectId = useSelectedProjectId();
@@ -86,6 +98,10 @@ export default function DiscoveryPage() {
   const [showDuplicates, setShowDuplicates] = useState(false);
   const [scanHistory, setScanHistory] = useState<ScanRun[]>([]);
   const [unavailablePlatforms, setUnavailablePlatforms] = useState<Record<string, string>>({});
+  // Starts true so the scan picker is blocked until the backend's availability
+  // check resolves. We fail closed on error (treat every platform as
+  // unavailable) rather than letting a scan run that silently finds nothing.
+  const [availabilityLoading, setAvailabilityLoading] = useState(true);
 
   // Inbox state: explicit row selection, bulk checkboxes, last-visit marker.
   const [selectedOppId, setSelectedOppId] = useState<number | null>(null);
@@ -113,6 +129,7 @@ export default function DiscoveryPage() {
     if (!token) {
       return;
     }
+    setAvailabilityLoading(true);
     getPlatformAvailability(token)
       .then((availability) => {
         const unavailable: Record<string, string> = {};
@@ -124,7 +141,17 @@ export default function DiscoveryPage() {
         setUnavailablePlatforms(unavailable);
       })
       .catch(() => {
-        setUnavailablePlatforms({});
+        // Fail closed: if we can't verify availability, treat every platform as
+        // unavailable so the user can't start a scan that may silently return
+        // nothing (e.g. the refresh-then-retry token path also failed).
+        const allUnavailable: Record<string, string> = {};
+        for (const id of PLATFORM_IDS) {
+          allUnavailable[id] = "Could not verify platform availability.";
+        }
+        setUnavailablePlatforms(allUnavailable);
+      })
+      .finally(() => {
+        setAvailabilityLoading(false);
       });
   }, [token]);
 
@@ -366,6 +393,7 @@ export default function DiscoveryPage() {
               onScan={(platforms) => void scan.runScan(platforms)}
               disabled={scanBusy}
               scanning={scanBusy}
+              availabilityLoading={availabilityLoading}
               unavailablePlatforms={unavailablePlatforms}
             />
           </div>

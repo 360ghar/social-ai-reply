@@ -4,11 +4,11 @@ import pytest
 
 from app.core.exceptions import BusinessRuleError
 from app.services.product.reddit import RedditPost
-from app.services.product.reddit_discovery import RedditDiscoveryService, SearchResult
+from app.services.product.reddit_discovery import SearchResult
 
 
-def test_search_posts_combines_rss_search_and_subreddit_feed(monkeypatch):
-    service = RedditDiscoveryService()
+def test_search_posts_combines_rss_search_and_subreddit_feed(reddit_discovery_service, monkeypatch):
+    service = reddit_discovery_service
 
     # Mode A: Reddit /search.rss (live network) — stub so no HTTP is made.
     monkeypatch.setattr(
@@ -62,8 +62,8 @@ def test_search_posts_combines_rss_search_and_subreddit_feed(monkeypatch):
     assert posts[0].permalink.startswith("https://www.reddit.com/r/RealEstate/comments/")
 
 
-def test_search_posts_filters_rss_results_to_allowed_subreddits(monkeypatch):
-    service = RedditDiscoveryService()
+def test_search_posts_filters_rss_results_to_allowed_subreddits(reddit_discovery_service, monkeypatch):
+    service = reddit_discovery_service
 
     # Mode A: Reddit /search.rss (live network) — stub so no HTTP is made.
     monkeypatch.setattr(
@@ -106,8 +106,8 @@ def test_search_posts_filters_rss_results_to_allowed_subreddits(monkeypatch):
     assert [post.post_id for post in posts] == ["good123"]
 
 
-def test_search_subreddits_derives_candidates_from_external_results(monkeypatch):
-    service = RedditDiscoveryService()
+def test_search_subreddits_derives_candidates_from_external_results(reddit_discovery_service, monkeypatch):
+    service = reddit_discovery_service
 
     # Strategy 1 (Reddit /search.rss) and Strategy 2 (keyword catalog) run
     # before web search and must be stubbed off so the external-search path is
@@ -129,8 +129,8 @@ def test_search_subreddits_derives_candidates_from_external_results(monkeypatch)
     assert [match.name for match in matches] == ["saas", "AskReddit"]
 
 
-def test_search_posts_returns_empty_when_every_discovery_mode_fails(monkeypatch):
-    service = RedditDiscoveryService()
+def test_search_posts_returns_empty_when_every_discovery_mode_fails(reddit_discovery_service, monkeypatch):
+    service = reddit_discovery_service
 
     def raise_rss(keywords, allowed_subreddits=None, limit=20):
         raise BusinessRuleError("RSS search unavailable")

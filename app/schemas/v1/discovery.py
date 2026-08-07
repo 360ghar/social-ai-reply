@@ -110,6 +110,20 @@ class ScanRunResponse(BaseModel):
     subreddits_scanned: int | None = None
 
 
+class PlatformAvailabilityInfo(BaseModel):
+    """Availability of a single platform for scanning with the current config."""
+
+    available: bool
+    reason: str | None = None
+
+
+class PlatformAvailabilityResponse(BaseModel):
+    """Typed response for GET /v1/scans/platform-availability."""
+
+    platforms: dict[str, PlatformAvailabilityInfo]
+    rapidapi_configured: bool
+
+
 class OpportunityResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

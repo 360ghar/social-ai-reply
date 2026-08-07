@@ -65,6 +65,13 @@ _REVALIDATION_TOLERANCE = 10
 # Absolute floor: the lowest score any creation pipeline accepts today
 # (master_pipeline keyword_rescue requires score >= 10 with a keyword match).
 _REVALIDATION_FLOOR = 10
+# Auto-ignore bar for draft-time re-scoring. The old rule (fresh score below
+# _REVALIDATION_FLOOR) penalized low-scored items — a stored score in [10,19]
+# collapses its reference to the floor, so a 1-point drop auto-ignored while a
+# 13-point drop on a high-scored item (55→42) stayed visible. Auto-ignore is
+# now decided by a RELATIVE drop from the opportunity's own stored score so
+# low- and high-scored items are treated consistently.
+_REVALIDATION_RELATIVE_DROP_FLOOR = 0.5
 
 
 def _engine_brand_profile(
@@ -721,6 +728,20 @@ def _revalidation_reference_score(stored_score: Any) -> int:
     return _REVALIDATION_FLOOR
 
 
+def _is_drastic_drop(fresh_score: int, stored_score: Any) -> bool:
+    """True when the fresh score collapsed relative to the stored score.
+
+    Uses a RELATIVE bar (fresh below ``_REVALIDATION_RELATIVE_DROP_FLOOR`` of
+    the opportunity's own stored score) so the auto-ignore decision treats
+    low- and high-scored items the same: a small drop on a stored 10 stays
+    visible, exactly like a proportional drop on a stored 55. When no usable
+    stored score exists, falls back to the absolute acceptance floor.
+    """
+    if isinstance(stored_score, (int, float)) and not isinstance(stored_score, bool) and stored_score > 0:
+        return fresh_score < stored_score * _REVALIDATION_RELATIVE_DROP_FLOOR
+    return fresh_score < _REVALIDATION_FLOOR
+
+
 def revalidate_opportunity(db: Client, project: dict, opportunity: dict) -> tuple[bool, int, str | None]:
     """Re-score an opportunity to ensure it still meets the relevance threshold.
 
@@ -778,8 +799,8 @@ def revalidate_opportunity(db: Client, project: dict, opportunity: dict) -> tupl
         score = score_post(post, brand, subreddit, search_keywords, [], feedback_records=feedback_records)
         valid = score.eligible and score.total >= reference
         ignore_reason = (
-            "re-score fell below the minimum acceptance bar"
-            if not valid and score.total < _REVALIDATION_FLOOR
+            "re-score dropped below 50% of the stored relevance score"
+            if not valid and _is_drastic_drop(score.total, stored_score)
             else None
         )
         return valid, score.total, ignore_reason
@@ -803,8 +824,8 @@ def revalidate_opportunity(db: Client, project: dict, opportunity: dict) -> tupl
 
     valid = result.relevance_score >= reference and result.should_keep
     ignore_reason = None
-    if not valid and result.relevance_score < _REVALIDATION_FLOOR:
-        ignore_reason = "re-score fell below the minimum acceptance bar"
+    if not valid and _is_drastic_drop(result.relevance_score, stored_score):
+        ignore_reason = "re-score dropped below 50% of the stored relevance score"
     return valid, result.relevance_score, ignore_reason
 
 

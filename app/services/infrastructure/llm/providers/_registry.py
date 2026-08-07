@@ -61,6 +61,18 @@ def get_provider(name: str | None = None) -> LLMProvider:
     settings = get_settings()
     provider_name = normalize_model_name(name or settings.llm_provider) or settings.llm_provider
 
+    # TemplateProvider is a dev/test placeholder that synthesizes JSON. It must
+    # never be used — even via an explicit ``provider_name="template"`` request
+    # — unless LLM_ALLOW_TEMPLATE_FALLBACK is explicitly set. Otherwise a caller
+    # would get a "configured" provider (is_configured=True) and treat synthetic
+    # output as real AI. Raising here lets LLMService.__init__ convert it into
+    # the standard LLMConfigError.
+    if provider_name == "template" and not template_fallback_enabled():
+        raise ValueError(
+            "TemplateProvider is disabled. Set LLM_ALLOW_TEMPLATE_FALLBACK=true "
+            "to use it for dev/test only."
+        )
+
     instance = _build_provider(provider_name, settings)
     if instance is not None:
         return instance
