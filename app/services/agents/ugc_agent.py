@@ -144,16 +144,21 @@ class UGCAgent:
         except LLMConfigError as exc:
             logger.exception("UGCAgent run failed")
             result.logs.append(f"FATAL ERROR: {type(exc).__name__}: {exc}")
-            update_agent_run(
-                db,
-                run_id,
-                {
-                    "status": "error",
-                    "error_message": str(exc)[:500],
-                    "finished_at": datetime.now(UTC).isoformat(),
-                    "logs_json": result.logs,
-                },
-            )
+            try:
+                update_agent_run(
+                    db,
+                    run_id,
+                    {
+                        "status": "error",
+                        "error_message": str(exc)[:500],
+                        "finished_at": datetime.now(UTC).isoformat(),
+                        "logs_json": result.logs,
+                    },
+                )
+            except Exception as db_exc:  # noqa: BLE001 — recording is best-effort; never mask LLMConfigError
+                logger.warning(
+                    "UGCAgent: failed to record error run %s: %s", run_id, db_exc
+                )
             raise
         except Exception as exc:
             logger.exception("UGCAgent run failed")
