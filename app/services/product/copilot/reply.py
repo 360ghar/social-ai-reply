@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 
+from app.core.exceptions import LLMConfigError
 from app.services.product.copilot.llm_client import LLMClient
 
 logger = logging.getLogger(__name__)
@@ -300,6 +301,12 @@ def _ai_reply(
         content, rationale = parsed
         content = _enforce_length(content, effective_platform)
         return content, rationale, prompt_context
+    except LLMConfigError:
+        # LLMConfigError inherits RuntimeError, so it MUST be re-raised before
+        # the broad except below — otherwise an unconfigured LLM would be
+        # swallowed as a generic failure and the API layer would report 502
+        # instead of the correct 503 "LLM not configured".
+        raise
     except Exception:
         logger.exception("Reply generation failed for opportunity %s", opportunity.get("id"))
         return None
@@ -405,6 +412,10 @@ async def _ai_reply_async(
         content, rationale = parsed
         content = _enforce_length(content, effective_platform)
         return content, rationale, prompt_context
+    except LLMConfigError:
+        # Re-raise before the broad except so an unconfigured LLM surfaces as
+        # 503 (LLMConfigError) instead of a generic 502 failure.
+        raise
     except Exception:
         logger.exception("Reply generation (async) failed for opportunity %s", opportunity.get("id"))
         return None

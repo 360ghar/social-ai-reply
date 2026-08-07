@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -49,8 +50,19 @@ class ClaudeProvider:
         return bool(self._api_key)
 
     def _post(self, payload: dict[str, Any], timeout: float | None = None) -> dict[str, Any]:
-        """POST to Anthropic with retry on transient errors."""
+        """POST to Anthropic with retry on transient errors.
+
+        When ``timeout`` bounds the whole retry loop (retry_http's wall-clock
+        deadline), each individual httpx attempt must be capped at the *remaining*
+        budget — otherwise the final attempt could run the full ``timeout`` and
+        blow past the caller's deadline.
+        """
+        deadline: float | None = None
+        if timeout is not None:
+            deadline = time.monotonic() + timeout
+
         def _do_post() -> httpx.Response:
+            remaining = deadline - time.monotonic() if deadline is not None else None
             resp = httpx.post(
                 ANTHROPIC_API_URL,
                 headers={
@@ -59,7 +71,7 @@ class ClaudeProvider:
                     "content-type": "application/json",
                 },
                 json=payload,
-                timeout=timeout or 30,
+                timeout=max(remaining, 1.0) if remaining is not None else 30,
             )
             resp.raise_for_status()
             return resp

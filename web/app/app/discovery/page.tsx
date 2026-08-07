@@ -130,7 +130,7 @@ export default function DiscoveryPage() {
       return;
     }
     setAvailabilityLoading(true);
-    getPlatformAvailability(token)
+    getPlatformAvailability(token, project?.id)
       .then((availability) => {
         const unavailable: Record<string, string> = {};
         for (const [id, info] of Object.entries(availability.platforms)) {
@@ -153,7 +153,7 @@ export default function DiscoveryPage() {
       .finally(() => {
         setAvailabilityLoading(false);
       });
-  }, [token]);
+  }, [token, project?.id]);
 
   async function refreshScanHistory() {
     if (!token || !project?.id) {

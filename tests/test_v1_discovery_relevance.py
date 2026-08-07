@@ -67,7 +67,7 @@ def _configure_real_estate_brand(client, project_id: int, headers: dict) -> None
     assert brand.status_code == 200
 
 
-def _mock_subreddit_search(self, keyword, limit=10):
+def _mock_subreddit_search(self, keyword, limit=10, llm_deadline=None):
     return [
         RedditSubredditMatch(
             name="hbo",
@@ -332,7 +332,7 @@ def test_discovery_deduplicates_candidates_before_detail_fetch(authed_client, mo
             self.posts_calls = 0
             self.rules_calls = 0
 
-        def search_subreddits(self, keyword, limit=10):
+        def search_subreddits(self, keyword, limit=10, llm_deadline=None):
             self.search_calls += 1
             return [
                 RedditSubredditMatch(
@@ -416,7 +416,7 @@ def test_discovery_prefers_broad_active_domain_subreddits_over_tiny_accidental_m
         assert response.status_code == 201
 
     class RankingRedditClient:
-        def search_subreddits(self, keyword, limit=10):
+        def search_subreddits(self, keyword, limit=10, llm_deadline=None):
             return [
                 RedditSubredditMatch(
                     name="FloridaRealEstateLaw",

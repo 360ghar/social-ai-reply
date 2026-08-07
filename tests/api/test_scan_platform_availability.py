@@ -12,7 +12,7 @@ def _mock_settings(rapidapi_key=None):
     return SimpleNamespace(rapidapi_key=rapidapi_key)
 
 
-def _seed_project(mock_supabase, workspace_id: int, *, with_subreddit: bool = False) -> dict:
+def _seed_project(mock_supabase, workspace_id: int, *, with_subreddit: bool = False, subreddit_active: bool = True) -> dict:
     project = create_project(
         mock_supabase,
         {
@@ -32,7 +32,7 @@ def _seed_project(mock_supabase, workspace_id: int, *, with_subreddit: bool = Fa
                 "fit_score": 88,
                 "subscribers": 120000,
                 "description": "SaaS growth conversations",
-                "is_active": True,
+                "is_active": subreddit_active,
             },
         )
     return project
@@ -81,6 +81,32 @@ def test_reddit_available_with_active_monitored_subreddit(authed_client, mock_su
     data = _get_availability(client)
     assert data["platforms"]["reddit"]["available"] is True
     assert data["platforms"]["reddit"]["reason"] is None
+
+
+def test_reddit_unavailable_when_monitored_subreddit_is_inactive(authed_client, mock_supabase, monkeypatch):
+    client, auth = authed_client
+    _seed_project(mock_supabase, auth["workspace"]["id"], with_subreddit=True, subreddit_active=False)
+    monkeypatch.setattr("app.core.config.get_settings", lambda: _mock_settings(None))
+
+    data = _get_availability(client)
+    assert data["platforms"]["reddit"]["available"] is False
+    assert data["platforms"]["reddit"]["reason"]
+
+
+def test_reddit_availability_respects_requested_project(authed_client, mock_supabase, monkeypatch):
+    client, auth = authed_client
+    monkeypatch.setattr("app.core.config.get_settings", lambda: _mock_settings(None))
+    project_with = _seed_project(mock_supabase, auth["workspace"]["id"], with_subreddit=True)
+    project_without = _seed_project(mock_supabase, auth["workspace"]["id"], with_subreddit=False)
+
+    resp = client.get(f"/v1/scans/platform-availability?project_id={project_without['id']}")
+    assert resp.status_code == 200
+    assert resp.json()["platforms"]["reddit"]["available"] is False
+    assert resp.json()["platforms"]["reddit"]["reason"]
+
+    resp = client.get(f"/v1/scans/platform-availability?project_id={project_with['id']}")
+    assert resp.status_code == 200
+    assert resp.json()["platforms"]["reddit"]["available"] is True
 
 
 def test_twitter_available_with_global_rapidapi_key(authed_client, monkeypatch):

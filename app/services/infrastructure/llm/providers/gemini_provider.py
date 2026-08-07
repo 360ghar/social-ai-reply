@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -52,12 +53,22 @@ class GeminiProvider:
         return bool(self._api_key)
 
     def _post(self, payload: dict[str, Any], timeout: float | None = None) -> httpx.Response:
-        """POST to Gemini with retry on transient errors."""
+        """POST to Gemini with retry on transient errors.
+
+        When ``timeout`` bounds the whole retry loop (retry_http's wall-clock
+        deadline), each individual httpx attempt must be capped at the *remaining*
+        budget — otherwise the final attempt could run the full ``timeout`` and
+        blow past the caller's deadline.
+        """
         url = f"{self._api_url}/models/{self._model}:generateContent"
         headers = {"x-goog-api-key": self._api_key}
+        deadline: float | None = None
+        if timeout is not None:
+            deadline = time.monotonic() + timeout
 
         def _do_post() -> httpx.Response:
-            resp = httpx.post(url, json=payload, headers=headers, timeout=timeout or 60)
+            remaining = deadline - time.monotonic() if deadline is not None else None
+            resp = httpx.post(url, json=payload, headers=headers, timeout=max(remaining, 1.0) if remaining is not None else 60)
             resp.raise_for_status()
             return resp
 

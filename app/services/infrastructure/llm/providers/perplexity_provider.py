@@ -95,11 +95,12 @@ class PerplexityProvider:
         try:
             # Perplexity does not reliably support response_format,
             # so we request normal text and parse JSON from it.
-            call_kwargs: dict[str, Any] = {}
-            if timeout is not None:
-                call_kwargs = {"timeout": timeout, "max_retries": 0}
+            # max_retries is a CLIENT option (with_options), not a per-request
+            # create() arg — disable SDK retries when a timeout budget applies.
+            client = self._client.with_options(max_retries=0) if timeout is not None else self._client
+            call_kwargs: dict[str, Any] = {"timeout": timeout} if timeout is not None else {}
             resp = retry_http(
-                lambda: self._client.chat.completions.create(
+                lambda: client.chat.completions.create(
                     model=self._model,
                     messages=messages,
                     temperature=temperature,
@@ -123,11 +124,10 @@ class PerplexityProvider:
         timeout: float | None = None,
     ) -> str | None:
         try:
-            call_kwargs: dict[str, Any] = {}
-            if timeout is not None:
-                call_kwargs = {"timeout": timeout, "max_retries": 0}
+            client = self._client.with_options(max_retries=0) if timeout is not None else self._client
+            call_kwargs: dict[str, Any] = {"timeout": timeout} if timeout is not None else {}
             resp = retry_http(
-                lambda: self._client.chat.completions.create(
+                lambda: client.chat.completions.create(
                     model=self._model,
                     messages=messages,
                     temperature=temperature,

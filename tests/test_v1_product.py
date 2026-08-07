@@ -132,7 +132,7 @@ def test_v1_discovery_scan_and_draft_flow(monkeypatch, mock_supabase):
 
     monkeypatch.setattr(
         "app.api.v1.routes.discovery.RedditClient.search_subreddits",
-        lambda self, keyword, limit=10: [
+        lambda self, keyword, limit=10, llm_deadline=None: [
             RedditSubredditMatch(name="saas", title="SaaS", description="Software founders discussing growth", subscribers=120000)
         ],
     )

@@ -224,6 +224,7 @@ def list_scans(
 
 @router.get("/scans/platform-availability", response_model=PlatformAvailabilityResponse)
 def platform_availability(
+    project_id: int | None = Query(default=None, ge=1),
     current_user: dict = Depends(get_current_user),
     workspace: dict = Depends(get_current_workspace),
     supabase: Client = Depends(get_supabase),
@@ -250,16 +251,18 @@ def platform_availability(
     workspace_has_twitter_scraper = bool(get_custom_scraper_by_platform(supabase, workspace["id"], "twitter"))
     twitter_available = rapidapi_configured or workspace_has_rapidapi_byok or workspace_has_twitter_scraper
 
-    # Reddit scanning requires the active project to have at least one active
+    # Reddit scanning requires the project to have at least one active
     # monitored subreddit — otherwise create_scan() rejects/ skips Reddit with
     # "Add monitored subreddits before scanning." Report that here so the UI
     # disables the Reddit source instead of letting a scan silently skip it.
-    active_project = get_active_project(supabase, workspace["id"])
+    # Prefer the requested project (get_active_project verifies it belongs to
+    # this workspace); fall back to the most recent active project.
+    project = get_active_project(supabase, workspace["id"], project_id)
     reddit_monitored_subreddits = 0
-    if active_project:
+    if project:
         reddit_monitored_subreddits = sum(
             1
-            for sub in list_monitored_subreddits_for_project(supabase, active_project["id"])
+            for sub in list_monitored_subreddits_for_project(supabase, project["id"])
             if sub.get("is_active", True)
         )
     reddit_available = reddit_monitored_subreddits > 0

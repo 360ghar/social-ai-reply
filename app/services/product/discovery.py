@@ -6,6 +6,7 @@ This module handles subreddit discovery and analysis using the Supabase client.
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -205,7 +206,12 @@ def discover_and_store_subreddits(
     created: list[dict] = []
     candidates: dict[str, tuple[RedditSubredditMatch, SubredditAssessment, list[str]]] = {}
 
-    from app.services.product.reddit_discovery import _HTTP_BUDGET, _REDDIT_HOSTS
+    from app.services.product.reddit_discovery import _HTTP_BUDGET, _LLM_SUGGESTION_TOTAL_BUDGET_SECONDS, _REDDIT_HOSTS
+
+    # One request-scoped LLM suggestion budget shared across every
+    # search_subreddits call below, so the LLM never exceeds ~35s total for
+    # the whole discovery request (not 35s per keyword).
+    llm_deadline = time.monotonic() + _LLM_SUGGESTION_TOTAL_BUDGET_SECONDS
 
     reddit_blocked = not using_injected_reddit and any(_HTTP_BUDGET.is_open(h) for h in _REDDIT_HOSTS)
     if reddit_blocked:
@@ -232,7 +238,7 @@ def discover_and_store_subreddits(
 
     for keyword in search_queries:
         try:
-            matches = reddit.search_subreddits(keyword, limit=min(max_subreddits * 3, 15))
+            matches = reddit.search_subreddits(keyword, limit=min(max_subreddits * 3, 15), llm_deadline=llm_deadline)
         except Exception as exc:
             log.warning("Subreddit search failed for %r: %s", keyword, exc)
             continue

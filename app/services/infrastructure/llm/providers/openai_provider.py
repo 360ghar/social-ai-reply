@@ -59,15 +59,15 @@ class OpenAIProvider:
         timeout: float | None = None,
     ) -> dict[str, Any] | list[Any] | None:
         try:
-            # When a timeout is requested, disable the SDK's internal retries
-            # (max_retries=0) so retry_http — with its wall-clock deadline —
-            # is the only thing retrying; otherwise the SDK could retry for far
-            # longer than the caller's budget after the request timed out.
-            call_kwargs: dict[str, Any] = {}
-            if timeout is not None:
-                call_kwargs = {"timeout": timeout, "max_retries": 0}
+            # When a timeout is requested, disable the SDK's internal retries so
+            # retry_http — with its wall-clock deadline — is the only thing
+            # retrying; otherwise the SDK could retry for far longer than the
+            # caller's budget after the request timed out. max_retries is a
+            # CLIENT option (via with_options), NOT a per-request create() arg.
+            client = self._client.with_options(max_retries=0) if timeout is not None else self._client
+            call_kwargs: dict[str, Any] = {"timeout": timeout} if timeout is not None else {}
             resp = retry_http(
-                lambda: self._client.chat.completions.create(
+                lambda: client.chat.completions.create(
                     model=self._model,
                     messages=messages,
                     temperature=temperature,
@@ -92,11 +92,10 @@ class OpenAIProvider:
         timeout: float | None = None,
     ) -> str | None:
         try:
-            call_kwargs: dict[str, Any] = {}
-            if timeout is not None:
-                call_kwargs = {"timeout": timeout, "max_retries": 0}
+            client = self._client.with_options(max_retries=0) if timeout is not None else self._client
+            call_kwargs: dict[str, Any] = {"timeout": timeout} if timeout is not None else {}
             resp = retry_http(
-                lambda: self._client.chat.completions.create(
+                lambda: client.chat.completions.create(
                     model=self._model,
                     messages=messages,
                     temperature=temperature,

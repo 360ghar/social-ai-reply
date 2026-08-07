@@ -94,12 +94,13 @@ export type PlatformAvailability = {
   rapidapi_configured: boolean;
 };
 
-export async function getPlatformAvailability(token: string) {
+export async function getPlatformAvailability(token: string, projectId?: number) {
   // Pass token as the third argument so apiRequest can refresh-and-retry on an
   // expired token instead of throwing — without it the 401-refresh path never
   // triggers and the caller would fail closed, marking every platform unavailable.
+  const params = projectId ? `?project_id=${projectId}` : "";
   return apiRequest<PlatformAvailability>(
-    "/v1/scans/platform-availability", { headers: { Authorization: `Bearer ${token}` } }, token
+    `/v1/scans/platform-availability${params}`, { headers: { Authorization: `Bearer ${token}` } }, token
   );
 }
 
