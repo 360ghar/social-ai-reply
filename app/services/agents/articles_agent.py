@@ -137,6 +137,20 @@ class ArticlesAgent:
                     "logs_json": result.logs,
                 },
             )
+        except LLMConfigError as exc:
+            logger.exception("ArticlesAgent run failed")
+            result.logs.append(f"FATAL ERROR: {type(exc).__name__}: {exc}")
+            update_agent_run(
+                db,
+                run_id,
+                {
+                    "status": "error",
+                    "error_message": str(exc)[:500],
+                    "finished_at": datetime.now(UTC).isoformat(),
+                    "logs_json": result.logs,
+                },
+            )
+            raise
         except Exception as exc:
             logger.exception("ArticlesAgent run failed")
             result.logs.append(f"FATAL ERROR: {type(exc).__name__}: {exc}")
