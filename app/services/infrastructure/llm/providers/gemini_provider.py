@@ -11,7 +11,7 @@ import httpx
 
 from app.services.infrastructure.llm._json_helpers import parse_json_payload
 from app.services.infrastructure.llm.providers._registry import register
-from app.services.infrastructure.llm.providers._retry import retry_http
+from app.services.infrastructure.llm.providers._retry import remaining_timeout, retry_http
 
 if TYPE_CHECKING:
     from app.core.config import Settings
@@ -56,7 +56,7 @@ class GeminiProvider:
         """POST to Gemini with retry on transient errors.
 
         When ``timeout`` bounds the whole retry loop (retry_http's wall-clock
-        deadline), each individual httpx attempt must be capped at the *remaining*
+        deadline), each individual httpx attempt is capped at the *remaining*
         budget — otherwise the final attempt could run the full ``timeout`` and
         blow past the caller's deadline.
         """
@@ -67,8 +67,10 @@ class GeminiProvider:
             deadline = time.monotonic() + timeout
 
         def _do_post() -> httpx.Response:
-            remaining = deadline - time.monotonic() if deadline is not None else None
-            resp = httpx.post(url, json=payload, headers=headers, timeout=max(remaining, 1.0) if remaining is not None else 60)
+            attempt_timeout = remaining_timeout(deadline, default=60)
+            if attempt_timeout <= 0:
+                raise httpx.TimeoutException("Gemini retry budget exhausted")
+            resp = httpx.post(url, json=payload, headers=headers, timeout=attempt_timeout)
             resp.raise_for_status()
             return resp
 

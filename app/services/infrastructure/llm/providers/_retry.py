@@ -57,6 +57,31 @@ def _extract_retry_after(response: httpx.Response, default: float) -> float:
     return default
 
 
+def remaining_timeout(
+    deadline: float | None,
+    *,
+    default: float,
+    floor: float = 0.5,
+) -> float:
+    """Timeout for a single HTTP attempt inside a deadline-bounded retry loop.
+
+    ``deadline`` is a ``time.monotonic()`` timestamp (or ``None`` when no
+    wall-clock budget applies — then ``default`` is returned unchanged).
+
+    When the deadline has already passed, returns ``0.0`` so the caller can
+    skip the request entirely instead of padding its timeout past the budget.
+    When only a tiny slice of budget remains, the value is floored at
+    ``floor`` (not padded up to a full second) so the HTTP call still gets a
+    usable minimum timeout without overshooting the deadline.
+    """
+    if deadline is None:
+        return default
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return 0.0
+    return max(remaining, floor)
+
+
 def retry_http(
     fn: Callable[[], T],
     *,
