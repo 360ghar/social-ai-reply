@@ -6,6 +6,7 @@ import asyncio
 import concurrent.futures
 import json
 import logging
+import time
 from typing import TYPE_CHECKING, Any
 
 import app.services.infrastructure.llm.providers  # noqa: F401 - trigger provider registration
@@ -26,6 +27,7 @@ from app.services.infrastructure.llm.providers._registry import (
     get_provider,
     template_fallback_enabled,
 )
+from app.services.infrastructure.llm.providers._retry import remaining_timeout
 from app.services.infrastructure.llm.router import LLMRouter
 
 if TYPE_CHECKING:
@@ -366,14 +368,29 @@ class LLMService:
             messages.append({"role": "system", "content": system_message})
         messages.append({"role": "user", "content": prompt})
 
+        # The timeout bounds the TOTAL wall-clock time across primary, router,
+        # and every fallback. Each provider gets only the REMAINING budget so a
+        # slow primary cannot eat the whole budget and leave nothing for the
+        # fallbacks.
+        deadline = time.monotonic() + timeout if timeout is not None else None
+
+        def _remaining() -> float | None:
+            if deadline is None:
+                return None
+            return remaining_timeout(deadline, default=timeout)
+
         if self._router is not None:
+            router_timeout = _remaining()
+            if router_timeout is not None and router_timeout <= 0:
+                self._raise_if_template_disabled()
+                return None
             routed = self._router.call_text(
                 messages,
                 temperature=temperature,
                 max_tokens=max_tokens,
                 model_hint=model_hint,
                 platform=platform,
-                timeout=timeout,
+                timeout=router_timeout,
             )
             if routed is not None:
                 return str(routed.content)
@@ -382,21 +399,35 @@ class LLMService:
 
         # Try primary provider
         try:
-            result = self._provider.chat_text(
-                messages, temperature=temperature, max_tokens=max_tokens, timeout=timeout
-            )
-            if result is not None:
-                return result
-            logger.warning("Primary LLM provider %s returned None for call_text", self._provider.name)
+            primary_timeout = _remaining()
+            if primary_timeout is None or primary_timeout > 0:
+                result = self._provider.chat_text(
+                    messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    timeout=primary_timeout,
+                )
+                if result is not None:
+                    return result
+                logger.warning("Primary LLM provider %s returned None for call_text", self._provider.name)
+            else:
+                logger.warning("LLM call_text budget exhausted before primary provider %s", self._provider.name)
         except Exception:
             logger.exception("LLM call_text failed via primary provider %s", self._provider.name)
 
         # Primary failed or returned None — try fallback providers
         for fallback in self._get_fallback_providers():
             try:
+                fallback_timeout = _remaining()
+                if fallback_timeout is not None and fallback_timeout <= 0:
+                    logger.warning("LLM call_text budget exhausted before fallback %s", fallback.name)
+                    continue
                 logger.info("Trying fallback LLM provider %s for call_text", fallback.name)
                 result = fallback.chat_text(
-                    messages, temperature=temperature, max_tokens=max_tokens, timeout=timeout
+                    messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    timeout=fallback_timeout,
                 )
                 if result is not None:
                     logger.info("Fallback provider %s succeeded for call_text", fallback.name)
