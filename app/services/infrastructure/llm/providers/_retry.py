@@ -57,12 +57,38 @@ def _extract_retry_after(response: httpx.Response, default: float) -> float:
     return default
 
 
+def remaining_timeout(
+    deadline: float | None,
+    *,
+    default: float,
+    floor: float = 0.5,
+) -> float:
+    """Timeout for a single HTTP attempt inside a deadline-bounded retry loop.
+
+    ``deadline`` is a ``time.monotonic()`` timestamp (or ``None`` when no
+    wall-clock budget applies — then ``default`` is returned unchanged).
+
+    When the deadline has already passed, returns ``0.0`` so the caller can
+    skip the request entirely instead of padding its timeout past the budget.
+    When only a tiny slice of budget remains, the value is floored at
+    ``floor`` (not padded up to a full second) so the HTTP call still gets a
+    usable minimum timeout without overshooting the deadline.
+    """
+    if deadline is None:
+        return default
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return 0.0
+    return max(remaining, floor)
+
+
 def retry_http(
     fn: Callable[[], T],
     *,
     provider_name: str,
     max_retries: int = _MAX_RETRIES,
     initial_backoff: float = _INITIAL_BACKOFF,
+    timeout: float | None = None,
 ) -> T:
     """Execute ``fn`` with exponential-backoff retry on transient HTTP errors.
 
@@ -75,11 +101,40 @@ def retry_http(
 
     Does NOT retry on permanent errors (400, 401, 403, 404, validation errors).
 
+    ``timeout`` (seconds) bounds the TOTAL wall-clock time of the whole retry
+    loop — including backoff sleeps. When the budget runs out mid-loop it stops
+    retrying and re-raises the last exception, so a caller that passes a
+    timeout (e.g. a discovery fallback) never lets the provider's retry loop
+    run past its deadline in the background.
+
     Re-raises the last exception after exhausting retries.
     """
     backoff = initial_backoff
     last_exc: Exception | None = None
     openai_transient = _openai_transient_types()
+    deadline: float | None = None
+    if timeout is not None:
+        deadline = time.monotonic() + timeout
+
+    def _remaining_budget() -> float:
+        """Seconds left before ``deadline`` (always > 0 when called)."""
+        return max(deadline - time.monotonic(), 0.0)
+
+    def _budget_exhausted(attempt: int) -> bool:
+        if deadline is None:
+            return False
+        if time.monotonic() >= deadline:
+            logger.warning(
+                "%s retry budget of %.0fs exhausted (attempt %d/%d) — giving up.",
+                provider_name, timeout, attempt, max_retries,
+            )
+            return True
+        return False
+
+    def _capped_wait(wait: float) -> float:
+        if deadline is None:
+            return wait
+        return min(wait, _remaining_budget())
 
     for attempt in range(1, max_retries + 1):
         try:
@@ -97,6 +152,9 @@ def retry_http(
                 )
                 break
             wait = _extract_retry_after(exc.response, backoff)
+            if _budget_exhausted(attempt):
+                break
+            wait = _capped_wait(wait)
             logger.warning(
                 "%s HTTP %d (attempt %d/%d), retrying in %.1fs",
                 provider_name, status, attempt, max_retries, wait,
@@ -112,7 +170,9 @@ def retry_http(
                     provider_name, exc, attempt, max_retries,
                 )
                 break
-            wait = backoff
+            if _budget_exhausted(attempt):
+                break
+            wait = _capped_wait(backoff)
             logger.warning(
                 "%s connection error: %s (attempt %d/%d), retrying in %.1fs",
                 provider_name, exc, attempt, max_retries, wait,
@@ -130,7 +190,9 @@ def retry_http(
                         provider_name, exc, attempt, max_retries,
                     )
                     break
-                wait = backoff
+                if _budget_exhausted(attempt):
+                    break
+                wait = _capped_wait(backoff)
                 logger.warning(
                     "%s OpenAI SDK error: %s (attempt %d/%d), retrying in %.1fs",
                     provider_name, exc, attempt, max_retries, wait,

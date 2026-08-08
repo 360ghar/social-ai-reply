@@ -6,11 +6,12 @@ import asyncio
 import concurrent.futures
 import json
 import logging
-import os
+import time
 from typing import TYPE_CHECKING, Any
 
 import app.services.infrastructure.llm.providers  # noqa: F401 - trigger provider registration
 from app.core.config import get_settings
+from app.core.exceptions import LLMConfigError
 from app.services.infrastructure.llm.agents import (
     _build_model,
     brand_analyzer_agent,
@@ -24,7 +25,9 @@ from app.services.infrastructure.llm.model_aliases import normalize_model_name
 from app.services.infrastructure.llm.providers._registry import (
     get_configured_providers,
     get_provider,
+    template_fallback_enabled,
 )
+from app.services.infrastructure.llm.providers._retry import remaining_timeout
 from app.services.infrastructure.llm.router import LLMRouter
 
 if TYPE_CHECKING:
@@ -66,14 +69,6 @@ _DEFAULT_VISIBILITY_SYSTEM = (
     "You are a helpful assistant. Answer the user's question thoroughly with specific "
     "product and brand recommendations where relevant. Include URLs to sources when possible."
 )
-
-
-class LLMConfigError(RuntimeError):
-    """Raised when no LLM provider is configured and fallback is disabled.
-
-    Callers should catch this to present a clear message about configuring an
-    API key, rather than silently producing template (fake) data.
-    """
 
 
 def _llm_setup_message(provider_name: str | None, error: Exception) -> str:
@@ -217,7 +212,7 @@ class LLMService:
 
     def __init__(self, provider_name: str | None = None) -> None:
         settings = get_settings()
-        allow_fallback = str(os.environ.get("LLM_ALLOW_TEMPLATE_FALLBACK", "")).lower() in ("1", "true", "yes")
+        allow_fallback = template_fallback_enabled()
         self._router: LLMRouter | None = None
         try:
             self._provider = get_provider(provider_name)
@@ -261,19 +256,53 @@ class LLMService:
         return not self._is_template and self.is_enabled
 
     def _get_fallback_providers(self) -> list:
-        """Return other configured providers to try if the primary one fails."""
+        """Return other configured providers to try if the primary one fails.
+
+        TemplateProvider is appended ONLY when LLM_ALLOW_TEMPLATE_FALLBACK is
+        explicitly enabled. Without this gate it would always be available (it
+        needs no API key) and silently serve synthetic data on any real-provider
+        hiccup.
+        """
         try:
             all_providers = get_configured_providers()
             fallbacks = [
                 p for name, p in all_providers.items()
                 if name != self._provider.name
             ]
-            if self._provider.name != "template":
+            if self._provider.name != "template" and template_fallback_enabled():
                 from app.services.infrastructure.llm.providers.template_provider import TemplateProvider
                 fallbacks.append(TemplateProvider())
             return fallbacks
         except Exception:
             return []
+
+    def _raise_if_template_disabled(self) -> None:
+        """Raise instead of silently returning synthetic/empty output.
+
+        Called when every provider has failed and template fallback is not
+        explicitly enabled — previously the caller would get None (or, worse,
+        template JSON) and persist fake analysis as if it were real AI output.
+
+        The message distinguishes the two situations this method can fire in:
+        no provider is configured at all (misconfiguration) vs. a configured
+        provider that returned empty content or failed transiently (runtime
+        failure) — telling a user with a valid API key to "configure a key"
+        would be actively misleading.
+        """
+        if not template_fallback_enabled():
+            provider = self._provider
+            if provider is not None and provider.is_configured:
+                detail = (
+                    "The LLM provider is configured but returned no usable response. "
+                    "Please try again, or set LLM_ALLOW_TEMPLATE_FALLBACK=true explicitly for dev/test only."
+                )
+            else:
+                detail = (
+                    "No LLM provider is available. Configure a real LLM API key "
+                    "(GEMINI_API_KEY, etc.), or set LLM_ALLOW_TEMPLATE_FALLBACK=true "
+                    "explicitly for dev/test only."
+                )
+            raise LLMConfigError(detail)
 
     def call_json(
         self,
@@ -300,7 +329,10 @@ class LLMService:
                 model_hint=model_hint,
                 platform=platform,
             )
-            return routed.content if routed is not None else None
+            if routed is not None:
+                return routed.content
+            self._raise_if_template_disabled()
+            return None
 
         # Try primary provider
         try:
@@ -322,6 +354,7 @@ class LLMService:
             except Exception:
                 logger.warning("Fallback provider %s also failed for call_json", fallback.name)
 
+        self._raise_if_template_disabled()
         return None
 
     def call_text(
@@ -332,44 +365,83 @@ class LLMService:
         max_tokens: int = 2048,
         model_hint: str | None = None,
         platform: str | None = None,
+        timeout: float | None = None,
     ) -> str | None:
         """Call LLM and return raw text response.
 
         When the primary provider returns None or raises, automatically tries
         other configured providers before giving up.
+
+        ``timeout`` (seconds) bounds the total wall-clock time of the call,
+        including provider retries and transport timeouts. It is applied at the
+        provider level so a slow LLM cannot keep retrying in the background
+        after a caller (e.g. a discovery fallback) has given up.
         """
         messages: list[dict[str, str]] = []
         if system_message:
             messages.append({"role": "system", "content": system_message})
         messages.append({"role": "user", "content": prompt})
 
+        # The timeout bounds the TOTAL wall-clock time across primary, router,
+        # and every fallback. Each provider gets only the REMAINING budget so a
+        # slow primary cannot eat the whole budget and leave nothing for the
+        # fallbacks.
+        deadline = time.monotonic() + timeout if timeout is not None else None
+
+        def _remaining() -> float | None:
+            if deadline is None:
+                return None
+            return remaining_timeout(deadline, default=timeout)
+
         if self._router is not None:
+            router_timeout = _remaining()
+            if router_timeout is not None and router_timeout <= 0:
+                self._raise_if_template_disabled()
+                return None
             routed = self._router.call_text(
                 messages,
                 temperature=temperature,
                 max_tokens=max_tokens,
                 model_hint=model_hint,
                 platform=platform,
+                timeout=router_timeout,
             )
-            return str(routed.content) if routed is not None else None
+            if routed is not None:
+                return str(routed.content)
+            self._raise_if_template_disabled()
+            return None
 
         # Try primary provider
         try:
-            result = self._provider.chat_text(
-                messages, temperature=temperature, max_tokens=max_tokens
-            )
-            if result is not None:
-                return result
-            logger.warning("Primary LLM provider %s returned None for call_text", self._provider.name)
+            primary_timeout = _remaining()
+            if primary_timeout is None or primary_timeout > 0:
+                result = self._provider.chat_text(
+                    messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    timeout=primary_timeout,
+                )
+                if result is not None:
+                    return result
+                logger.warning("Primary LLM provider %s returned None for call_text", self._provider.name)
+            else:
+                logger.warning("LLM call_text budget exhausted before primary provider %s", self._provider.name)
         except Exception:
             logger.exception("LLM call_text failed via primary provider %s", self._provider.name)
 
         # Primary failed or returned None — try fallback providers
         for fallback in self._get_fallback_providers():
             try:
+                fallback_timeout = _remaining()
+                if fallback_timeout is not None and fallback_timeout <= 0:
+                    logger.warning("LLM call_text budget exhausted before fallback %s", fallback.name)
+                    continue
                 logger.info("Trying fallback LLM provider %s for call_text", fallback.name)
                 result = fallback.chat_text(
-                    messages, temperature=temperature, max_tokens=max_tokens
+                    messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    timeout=fallback_timeout,
                 )
                 if result is not None:
                     logger.info("Fallback provider %s succeeded for call_text", fallback.name)
@@ -377,6 +449,7 @@ class LLMService:
             except Exception:
                 logger.warning("Fallback provider %s also failed for call_text", fallback.name)
 
+        self._raise_if_template_disabled()
         return None
 
     def generate(

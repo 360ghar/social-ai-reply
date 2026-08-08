@@ -14,6 +14,7 @@ from app.api.v1.deps import (
     get_current_workspace,
     get_project,
 )
+from app.core.exceptions import LLMConfigError
 from app.db.supabase_client import get_supabase
 from app.db.tables.content import (
     count_reply_drafts_for_project,
@@ -395,9 +396,12 @@ def generate_reply_draft(
     # revalidation gate. Skip it for them.
     opp_platform = (opportunity.get("platform") or "reddit").lower()
     if opp_platform == "reddit":
-        is_valid, _score = revalidate_opportunity(supabase, project, opportunity)
+        is_valid, _score, ignore_reason = revalidate_opportunity(supabase, project, opportunity)
         if not is_valid:
-            update_opportunity(supabase, opportunity["id"], {"status": "ignored"})
+            # Only auto-ignore on a drastic drop (e.g. post edited/deleted).
+            # Borderline re-score drift stays visible in the review list.
+            if ignore_reason:
+                update_opportunity(supabase, opportunity["id"], {"status": "ignored"})
             raise HTTPException(status_code=422, detail="Opportunity no longer meets the relevance threshold.")
 
     ensure_default_prompts(supabase, project["id"])
@@ -489,6 +493,12 @@ def generate_reply_draft(
             voice_profile=voice_profile,
             subreddit_tone_rules=subreddit_tone_rules,
         )
+    except LLMConfigError as exc:
+        # LLMConfigError inherits RuntimeError, so it MUST be caught before the
+        # generic RuntimeError branch below — otherwise it would be flattened to
+        # a 502 instead of the AppError 503 ("no LLM provider configured").
+        logger.warning("LLM config failure for opportunity %s: %s", opportunity.get("id"), exc)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     except RuntimeError as exc:
         logger.warning("Reply generation failed for opportunity %s: %s", opportunity.get("id"), exc)
         raise HTTPException(status_code=502, detail=str(exc)) from exc

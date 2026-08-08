@@ -89,6 +89,21 @@ export async function getScanHistory(token: string, projectId: number, limit = 5
   );
 }
 
+export type PlatformAvailability = {
+  platforms: Record<string, { available: boolean; reason?: string | null }>;
+  rapidapi_configured: boolean;
+};
+
+export async function getPlatformAvailability(token: string, projectId?: number) {
+  // Pass token as the third argument so apiRequest can refresh-and-retry on an
+  // expired token instead of throwing — without it the 401-refresh path never
+  // triggers and the caller would fail closed, marking every platform unavailable.
+  const params = projectId ? `?project_id=${projectId}` : "";
+  return apiRequest<PlatformAvailability>(
+    `/v1/scans/platform-availability${params}`, { headers: { Authorization: `Bearer ${token}` } }, token
+  );
+}
+
 export async function getOpportunities(token: string, projectId: number, status?: string, limit?: number) {
   const params = new URLSearchParams({ project_id: String(projectId) });
   if (status) params.set("status", status);

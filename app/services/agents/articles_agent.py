@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from app.core.exceptions import LLMConfigError
 from app.db.tables.agent_runs import create_agent_run, update_agent_run
 from app.db.tables.brand_keywords import list_brand_keywords_for_company
 from app.db.tables.company import get_company_by_id
@@ -37,7 +38,13 @@ class ArticlesAgent:
     """Articles agent that generates article briefs from brand data."""
 
     def __init__(self) -> None:
-        self._llm = LLMClient()
+        self._llm_instance: LLMClient | None = None
+
+    @property
+    def _llm(self) -> LLMClient:
+        if self._llm_instance is None:
+            self._llm_instance = LLMClient()
+        return self._llm_instance
 
     def run(self, company_id: int, db: Client, config: dict[str, Any]) -> AgentRunResult:
         result = AgentRunResult()
@@ -82,6 +89,8 @@ class ArticlesAgent:
                     )
                     briefs.append(brief)
                     result.logs.append(f"Generated brief for topic: {topic['title'][:60]}")
+                except LLMConfigError:
+                    raise
                 except Exception as exc:
                     logger.warning("Brief generation failed for %s: %s", topic.get("title", ""), exc)
                     result.logs.append(f"Brief generation failed: {exc}")
@@ -128,6 +137,25 @@ class ArticlesAgent:
                     "logs_json": result.logs,
                 },
             )
+        except LLMConfigError as exc:
+            logger.exception("ArticlesAgent run failed")
+            result.logs.append(f"FATAL ERROR: {type(exc).__name__}: {exc}")
+            try:
+                update_agent_run(
+                    db,
+                    run_id,
+                    {
+                        "status": "error",
+                        "error_message": str(exc)[:500],
+                        "finished_at": datetime.now(UTC).isoformat(),
+                        "logs_json": result.logs,
+                    },
+                )
+            except Exception as db_exc:  # noqa: BLE001 — recording is best-effort; never mask LLMConfigError
+                logger.warning(
+                    "ArticlesAgent: failed to record error run %s: %s", run_id, db_exc
+                )
+            raise
         except Exception as exc:
             logger.exception("ArticlesAgent run failed")
             result.logs.append(f"FATAL ERROR: {type(exc).__name__}: {exc}")
@@ -290,6 +318,8 @@ class ArticlesAgent:
                 brief = {}
             if not isinstance(brief, dict) or not brief.get("title"):
                 brief = self._fallback_brief(topic, keyword, company_profile)
+        except LLMConfigError:
+            raise
         except Exception as exc:
             logger.warning("LLM brief generation failed: %s", exc)
             brief = self._fallback_brief(topic, keyword, company_profile)

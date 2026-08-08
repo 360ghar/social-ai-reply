@@ -58,6 +58,26 @@ _SUBREDDIT_CACHE_TTL = 900.0
 _MAX_TOTAL_FEED_REQUESTS = 30  # max Reddit HTTP requests per search_posts() call
 _SEARCH_TIMEOUT_SECONDS = 180  # 3-minute wall-clock cap for search_posts()
 
+# LLM subreddit-suggestion budget. Discovery runs up to
+# MAX_DISCOVERY_KEYWORDS (3) sequential queries, each of which can fall
+# through to the slow LLM fallback. The frontend aborts POST requests after
+# 45s (web/lib/api.ts DEFAULT_MUTATION_TIMEOUT_MS), so 3 × 25s would blow past
+# the client timeout and surface as an intermittent 500 on "Find sources".
+# Enforce a per-call cap AND a shared per-instance budget so the whole
+# discovery request stays bounded no matter how many queries reach the LLM.
+_LLM_SUGGESTION_TIMEOUT_SECONDS = 25  # per-call cap
+_LLM_SUGGESTION_TOTAL_BUDGET_SECONDS = 35  # shared across all calls in one request
+
+# Cap the sleep between transient (5xx/connection) retries. Reddit's public
+# endpoints can return a large Retry-After header; honoring it verbatim (the
+# shared budget caps it at 30s) makes a single discovery request stall 30s+
+# while the Next.js dev proxy waits, surfacing as an intermittent 500 on
+# "Find sources". Discovery is best-effort — fail fast and fall through to the
+# zero-HTTP fallbacks (keyword catalog) instead of burning the request on one
+# retry sleep. 429s are NOT retried at all (Reddit's window is ~60s, so a short
+# retry never succeeds).
+_DISCOVERY_RETRY_BACKOFF_CAP_SECONDS = 2.0
+
 # Shared across all RedditDiscoveryService instances (the scanner creates one
 # per subreddit) AND every other module that hits reddit.com (e.g.
 # account_safety.py's shadowban checks) — see http_budget.shared_reddit_budget.
@@ -183,6 +203,14 @@ class RedditDiscoveryService:
         self._duckduckgo_search_url = settings.duckduckgo_search_url
         self._bing_search_url = settings.bing_search_url
         self._reddit_base_url = settings.reddit_base_url.rstrip("/")
+        # NOTE: the LLM subreddit-suggestion budget (see
+        # _LLM_SUGGESTION_TOTAL_BUDGET_SECONDS) is NOT stored on the instance.
+        # Discovery services are long-lived and shared across requests, so an
+        # instance attribute would leak one request's deadline into the next —
+        # any request starting after the previous one's budget expired would
+        # silently skip LLM suggestions. The caller (e.g.
+        # discover_and_store_subreddits) creates a request-scoped deadline and
+        # passes it down via search_subreddits(..., llm_deadline=...).
         for reddit_host in _REDDIT_HOSTS:
             _HTTP_BUDGET.set_min_interval(reddit_host, settings.reddit_scrape_min_interval)
         self._client = httpx.Client(
@@ -430,7 +458,13 @@ class RedditDiscoveryService:
         overall_limit = limit * max(len(allowed_subreddits), 1)
         return _rerank_by_keyword_relevance(list(posts_by_id.values()), ordered_keywords)[:overall_limit]
 
-    def search_subreddits(self, keyword: str, limit: int = 10) -> list[RedditSubredditMatch]:
+    def search_subreddits(
+        self,
+        keyword: str,
+        limit: int = 10,
+        *,
+        llm_deadline: float | None = None,
+    ) -> list[RedditSubredditMatch]:
         """Discover subreddit candidates.
 
         Fallback chain — ordered by speed and reliability:
@@ -442,6 +476,12 @@ class RedditDiscoveryService:
         Reddit RSS is tried first because it's fast (single call) and returns
         the most relevant results.  The catalog is the instant zero-HTTP
         fallback.  DDG and LLM are last because they're slow and unreliable.
+
+        ``llm_deadline`` is a request-scoped ``time.monotonic()`` timestamp that
+        bounds the TOTAL time spent on LLM suggestions across every query of the
+        same discovery request (see _LLM_SUGGESTION_TOTAL_BUDGET_SECONDS). When
+        omitted, the LLM fallback uses a per-call budget so the service stays
+        safe for direct callers that don't manage a request boundary.
         """
         # ── Strategy 1: Reddit RSS search — fast, 1 HTTP call ─────────────
         reddit_matches = self._search_subreddits_reddit(keyword, limit=limit)
@@ -461,7 +501,7 @@ class RedditDiscoveryService:
             return web_matches
 
         # ── Strategy 4: LLM suggestion — slowest fallback ────────────────
-        llm_matches = self._suggest_subreddits_via_llm(keyword, limit=limit)
+        llm_matches = self._suggest_subreddits_via_llm(keyword, limit=limit, llm_deadline=llm_deadline)
         if llm_matches:
             log.info("LLM suggested %d subreddits for %r", len(llm_matches), keyword)
             return llm_matches
@@ -625,7 +665,13 @@ class RedditDiscoveryService:
 
         return matches
 
-    def _suggest_subreddits_via_llm(self, keyword: str, limit: int = 10) -> list[RedditSubredditMatch]:
+    def _suggest_subreddits_via_llm(
+        self,
+        keyword: str,
+        limit: int = 10,
+        *,
+        llm_deadline: float | None = None,
+    ) -> list[RedditSubredditMatch]:
         """Use the LLM (Gemini) to suggest relevant subreddit names.
 
         This is a zero-HTTP-to-Reddit fallback.  LLMs have extensive knowledge
@@ -650,29 +696,48 @@ class RedditDiscoveryService:
         )
         import threading
 
-        # Use a short timeout for this non-critical fallback.  When the LLM
-        # is rate-limited the provider retries for ~60s — far too long for a
-        # discovery fallback.  Cap at 8s so we fail fast and reach Strategy 3.
+        # Use a bounded timeout for this non-critical fallback.  When the LLM
+        # is rate-limited the provider retries for a long time — far too long
+        # for a discovery fallback.  Cap each call at 25s and, because discovery
+        # runs up to 3 queries sequentially (each able to reach this fallback),
+        # cap the TOTAL across the request via a request-scoped deadline
+        # (``llm_deadline``, passed down from the caller) so the aggregate never
+        # exceeds the frontend's 45s POST abort window.
+        now = time.monotonic()
+        if llm_deadline is None:
+            # No request-scoped deadline — bound this single call so direct
+            # callers without a request boundary stay safe too.
+            llm_deadline = now + _LLM_SUGGESTION_TOTAL_BUDGET_SECONDS
+        remaining_budget = llm_deadline - now
+        if remaining_budget <= 0:
+            log.info("LLM subreddit suggestion budget exhausted — skipping")
+            return []
+        timeout = min(_LLM_SUGGESTION_TIMEOUT_SECONDS, remaining_budget)
+
         result_holder: list[str | None] = [None]
         error_holder: list[Exception | None] = [None]
 
         def _call_llm() -> None:
             try:
+                # Apply the timeout to the transport/provider call itself (not
+                # just the join below) so a slow LLM doesn't keep retrying in
+                # the background after this fallback has given up.
                 result_holder[0] = llm.call_text(
                     prompt,
                     system_message="You are a Reddit expert. Respond with valid JSON only.",
                     temperature=0.3,
                     max_tokens=1024,
+                    timeout=timeout,
                 )
             except Exception as exc:  # noqa: BLE001
                 error_holder[0] = exc
 
         t = threading.Thread(target=_call_llm, daemon=True)
         t.start()
-        t.join(timeout=8)
+        t.join(timeout=timeout + 0.5)
 
         if t.is_alive():
-            log.info("LLM subreddit suggestion timed out after 8s — skipping")
+            log.info("LLM subreddit suggestion timed out after %.1fs — skipping", timeout)
             return []
         if error_holder[0]:
             log.warning("LLM subreddit suggestion failed: %s", error_holder[0])
@@ -1357,15 +1422,26 @@ class RedditDiscoveryService:
                 _HTTP_BUDGET.record_failure(host)
                 if attempt == 1:
                     raise
-                wait = _HTTP_BUDGET.backoff_delay(attempt)
+                wait = min(_HTTP_BUDGET.backoff_delay(attempt), _DISCOVERY_RETRY_BACKOFF_CAP_SECONDS)
                 log.warning("Connection error on %s (attempt %d/2): %s", url, attempt + 1, exc)
                 time.sleep(wait)
                 continue
 
-            if response.status_code in {429, 500, 502, 503, 504}:
+            if response.status_code == 429:
+                # Reddit rate-limit windows are ~60s, so a short retry never
+                # succeeds. Fail fast (record_failure feeds the circuit
+                # breaker) and let discovery fall through to its zero-HTTP
+                # fallbacks instead of stalling the request on one long sleep.
+                _HTTP_BUDGET.record_failure(host)
+                response.raise_for_status()
+
+            if response.status_code in {500, 502, 503, 504}:
                 _HTTP_BUDGET.record_failure(host)
                 if attempt < 1:
-                    wait = _HTTP_BUDGET.backoff_delay(attempt, retry_after=response.headers.get("Retry-After"))
+                    wait = min(
+                        _HTTP_BUDGET.backoff_delay(attempt, retry_after=response.headers.get("Retry-After")),
+                        _DISCOVERY_RETRY_BACKOFF_CAP_SECONDS,
+                    )
                     log.warning(
                         "Transient HTTP %d on %s (attempt %d/2); retrying in %.1fs",
                         response.status_code,

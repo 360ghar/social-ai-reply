@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import httpx
 
 from app.services.infrastructure.llm._json_helpers import parse_json_payload
 from app.services.infrastructure.llm.providers._registry import register
-from app.services.infrastructure.llm.providers._retry import retry_http
+from app.services.infrastructure.llm.providers._retry import remaining_timeout, retry_http
 
 if TYPE_CHECKING:
     from app.core.config import Settings
@@ -97,17 +98,37 @@ class _OpenAICompatibleProvider:
         messages: list[dict[str, str]],
         *,
         temperature: float = 0.2,
+        timeout: float | None = None,
     ) -> dict[str, Any] | list[Any] | None:
         try:
-            resp = retry_http(
-                lambda: self._client.chat.completions.create(
+            # max_retries is a CLIENT option (with_options), not a per-request
+            # create() arg — disable SDK retries when a timeout budget applies
+            # so retry_http's wall-clock deadline is the only retry mechanism.
+            # Each retry_http attempt gets only the *remaining* budget (never
+            # the full timeout) so the aggregate stays inside the deadline.
+            client = self._client.with_options(max_retries=0) if timeout is not None else self._client
+            deadline = time.monotonic() + timeout if timeout is not None else None
+
+            def _call() -> Any:
+                if deadline is None:
+                    return client.chat.completions.create(
+                        model=self._model,
+                        messages=messages,
+                        temperature=temperature,
+                        max_tokens=1500,
+                    )
+                attempt_timeout = remaining_timeout(deadline, default=30)
+                if attempt_timeout <= 0:
+                    raise httpx.TimeoutException(f"{self.provider_name} retry budget exhausted")
+                return client.chat.completions.create(
                     model=self._model,
                     messages=messages,
                     temperature=temperature,
                     max_tokens=1500,
-                ),
-                provider_name=self.provider_name,
-            )
+                    timeout=attempt_timeout,
+                )
+
+            resp = retry_http(_call, provider_name=self.provider_name, timeout=timeout)
             text = resp.choices[0].message.content if resp.choices else None
             return parse_json_payload(text) if text else None
         except (httpx.HTTPError, json.JSONDecodeError, ValueError, KeyError, *_openai_compatible_exc_types()) as exc:
@@ -120,17 +141,32 @@ class _OpenAICompatibleProvider:
         *,
         temperature: float = 0.7,
         max_tokens: int = 2048,
+        timeout: float | None = None,
     ) -> str | None:
         try:
-            resp = retry_http(
-                lambda: self._client.chat.completions.create(
+            client = self._client.with_options(max_retries=0) if timeout is not None else self._client
+            deadline = time.monotonic() + timeout if timeout is not None else None
+
+            def _call() -> Any:
+                if deadline is None:
+                    return client.chat.completions.create(
+                        model=self._model,
+                        messages=messages,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                    )
+                attempt_timeout = remaining_timeout(deadline, default=30)
+                if attempt_timeout <= 0:
+                    raise httpx.TimeoutException(f"{self.provider_name} retry budget exhausted")
+                return client.chat.completions.create(
                     model=self._model,
                     messages=messages,
                     temperature=temperature,
                     max_tokens=max_tokens,
-                ),
-                provider_name=self.provider_name,
-            )
+                    timeout=attempt_timeout,
+                )
+
+            resp = retry_http(_call, provider_name=self.provider_name, timeout=timeout)
             return resp.choices[0].message.content if resp.choices else None
         except (httpx.HTTPError, json.JSONDecodeError, ValueError, KeyError, *_openai_compatible_exc_types()) as exc:
             logger.error("%s chat_text failed: %s: %s", self.provider_name, type(exc).__name__, exc)

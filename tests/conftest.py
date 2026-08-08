@@ -123,6 +123,8 @@ class MockSupabaseClient:
             "scan_runs": [],
             "search_cache": [],
             "uploaded_files": [],
+            "custom_scrapers": [],
+            "user_api_keys": [],
         }
 
     def table(self, name: str):
@@ -454,3 +456,32 @@ def authed_client(mock_supabase):
     yield test_client, user_data_dict
 
     app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def authed_headers(mock_supabase):
+    """Authorization headers carrying a valid test token for an existing user.
+
+    Documented fixture (AGENTS.md / wiki) — creates a throwaway user + workspace
+    and returns the ``Authorization`` header so tests that only need the header
+    (not a full overridden client) can consume it directly.
+    """
+    user_data = _create_test_user(mock_supabase, "authed@example.com", "Authed User", "Authed WS")
+    return {"Authorization": f"Bearer {user_data['access_token']}"}
+
+
+@pytest.fixture
+def reddit_discovery_service():
+    """Offline ``RedditDiscoveryService`` for unit tests.
+
+    Constructing the service reads settings and builds an httpx client but
+    performs no network I/O. Tests still stub the individual methods they
+    exercise (via monkeypatch) so no live Reddit/web request is ever made.
+    """
+    from app.services.product.reddit_discovery import RedditDiscoveryService
+
+    service = RedditDiscoveryService()
+    try:
+        yield service
+    finally:
+        service.close()

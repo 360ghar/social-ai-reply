@@ -62,5 +62,21 @@ class ValidationError(AppError):
     detail = "Validation error."
 
 
+class LLMConfigError(AppError, RuntimeError):
+    """Raised when no LLM provider can serve a request.
+
+    Used instead of silently returning synthetic/empty data when every real
+    provider failed and template fallback is not explicitly enabled.
+
+    Inherits from ``RuntimeError`` as well as ``AppError`` so the many call
+    sites that ``except RuntimeError`` around LLM calls (e.g. the reply draft
+    route, ``_ensure_llm_ready``) keep their LLM-specific handling instead of
+    letting a config failure fall through as an unhandled 500.
+    """
+
+    status_code = 503
+    detail = "No LLM provider could complete the request. Configure an LLM API key or enable template fallback."
+
+
 # Backwards-compatible alias for any external consumers
 AppException = AppError

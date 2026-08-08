@@ -135,6 +135,49 @@ async def _async_platform_scan(
     )
 
 
+def _run_scan_bounded(
+    coro: Any,
+    *,
+    platforms: list[str],
+    total_timeout_seconds: float,
+) -> tuple[Any | None, bool, str | None]:
+    """Run a scan coroutine in a worker thread under a hard wall-clock timeout.
+
+    Returns ``(result, timed_out, error)``.
+
+    The executor is NOT used as a ``with`` block here: ``__exit__`` calls
+    ``shutdown(wait=True)``, which would block until the still-running, hung
+    background thread (``asyncio.run``) actually finishes — defeating the
+    documented hard wall-clock timeout.  On timeout the thread is abandoned via
+    ``shutdown(wait=False)`` so the caller returns at the deadline; the orphaned
+    thread keeps running until it finishes or fails on its own.
+    """
+    import concurrent.futures as _cf
+
+    pool = _cf.ThreadPoolExecutor(max_workers=1, thread_name_prefix="platform_scan")
+    try:
+        future = pool.submit(asyncio.run, coro)
+        result = future.result(timeout=total_timeout_seconds)
+    except _cf.TimeoutError:
+        pool.shutdown(wait=False, cancel_futures=True)
+        logger.warning(
+            "Platform scan timed out after %.1fs for platforms %s — abandoning background thread "
+            "(it keeps running until it finishes or fails on its own); repeated timeouts indicate "
+            "an upstream API problem worth investigating",
+            total_timeout_seconds,
+            platforms,
+        )
+        return None, True, None
+    except Exception as e:
+        pool.shutdown(wait=False, cancel_futures=True)
+        return None, False, str(e)
+    else:
+        # Normal completion — wait for the worker to wind down cleanly (same
+        # semantics as a `with` block's shutdown(wait=True)).
+        pool.shutdown(wait=True)
+        return result, False, None
+
+
 def run_platform_scan(
     db: Client,
     project: dict[str, Any],
@@ -198,23 +241,20 @@ def run_platform_scan(
     # we always spin up a fresh event loop via asyncio.run(), wrapped with a
     # hard wall-clock timeout so a hung API call can never block forever.
     total_timeout_seconds = 180 if "reddit" in platforms else 90
-    try:
-        import concurrent.futures as _cf
-        with _cf.ThreadPoolExecutor(max_workers=1, thread_name_prefix="platform_scan") as pool:
-            future = pool.submit(
-                asyncio.run,
-                _async_platform_scan(platforms, search_keywords, limit_per_platform, subreddits=subreddits, time_filter=time_filter, workspace_id=project.get("workspace_id"), db=db),
-            )
-            posts = future.result(timeout=total_timeout_seconds)
-    except _cf.TimeoutError:
-        logger.warning(
-            "Platform scan timed out after %ds — returning zero results",
-            total_timeout_seconds,
+    scan_notes: list[str] = []
+    posts, timed_out, scan_error = _run_scan_bounded(
+        _async_platform_scan(platforms, search_keywords, limit_per_platform, subreddits=subreddits, time_filter=time_filter, workspace_id=project.get("workspace_id"), db=db),
+        platforms=platforms,
+        total_timeout_seconds=total_timeout_seconds,
+    )
+    if scan_error is not None:
+        logger.error("Platform scan failed for platforms %s: %s", platforms, scan_error)
+        return {"error": scan_error, "opportunities_found": 0}
+    if timed_out:
+        scan_notes.append(
+            f"Platform scan timed out after {total_timeout_seconds}s for: {', '.join(platforms)}"
         )
         posts = []
-    except Exception as e:
-        logger.error("Platform scan failed: %s", e)
-        return {"error": str(e), "opportunities_found": 0}
 
     # Score and filter posts
     # Non-Reddit posts (tweets, LinkedIn) are shorter and naturally score
@@ -323,4 +363,5 @@ def run_platform_scan(
         "platforms_scanned": platforms,
         "posts_scanned": posts_scanned,
         "opportunities_found": opportunities_found,
+        **({"note": "; ".join(scan_notes)} if scan_notes else {}),
     }

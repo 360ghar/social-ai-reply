@@ -1,6 +1,7 @@
 """SEO agent API endpoints."""
 
 import logging
+from functools import lru_cache
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Query, status
@@ -18,12 +19,15 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1", tags=["seo"])
 
-agent = SEOAgent()
+
+@lru_cache(maxsize=1)
+def _get_agent() -> SEOAgent:
+    return SEOAgent()
 
 
 def _run_seo_task(company_id: int, config: dict[str, Any], db: Client) -> None:
     try:
-        agent.run(company_id, db, config)
+        _get_agent().run(company_id, db, config)
     except Exception:
         logger.exception("Background SEO run failed")
 

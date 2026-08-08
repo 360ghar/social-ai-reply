@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from app.core.config import get_settings
 from app.services.infrastructure.llm import providers as _providers_pkg  # noqa: F401 - populates the registry
 from app.services.infrastructure.llm.model_aliases import normalize_model_name, parse_provider_list
-from app.services.infrastructure.llm.providers._registry import get_configured_providers
+from app.services.infrastructure.llm.providers._registry import (
+    get_configured_providers,
+    template_fallback_enabled,
+)
+from app.services.infrastructure.llm.providers._retry import remaining_timeout
 
 if TYPE_CHECKING:
     from app.services.infrastructure.llm.base import LLMProvider
@@ -137,6 +142,10 @@ class LLMRouter:
             configured = {**configured, "template": TemplateProvider()}
 
         self._providers = configured
+        # Strict permission gate: template is NEVER routed to (even if it is
+        # present in self._providers) unless template fallback is explicitly
+        # allowed. Don't trust "if it's in the list, it's allowed."
+        self._template_allowed = allow_template_fallback or template_fallback_enabled()
         self._primary_provider_name = normalize_model_name(primary_provider_name or settings.llm_provider)
         self._fallback_provider_names = fallback_provider_names or parse_provider_list(settings.llm_fallback_providers)
 
@@ -165,7 +174,13 @@ class LLMRouter:
             *self._fallback_provider_names,
             *configured_order,
         ])
-        return [name for name in requested_order if name in self._providers]
+        # Explicitly drop template from the order unless the permission flag is
+        # on — this is the strict fallback-selection check (defense in depth
+        # beyond simply not having template in the configured list).
+        return [
+            name for name in requested_order
+            if name in self._providers and (name != "template" or self._template_allowed)
+        ]
 
     def call_text(
         self,
@@ -175,12 +190,29 @@ class LLMRouter:
         max_tokens: int = 2048,
         model_hint: str | None = None,
         platform: str | None = None,
+        timeout: float | None = None,
     ) -> LLMRouteResult | None:
+        # The timeout bounds the TOTAL wall-clock time across ALL providers in
+        # the fallback order — never reset the clock per provider. Each provider
+        # gets only the REMAINING budget, so a slow primary cannot eat the whole
+        # budget and leave zero for the fallbacks.
+        deadline = time.monotonic() + timeout if timeout is not None else None
         for provider_name in self._provider_order(model_hint):
             provider = self._providers[provider_name]
+            provider_timeout = timeout
+            if deadline is not None:
+                provider_timeout = remaining_timeout(deadline, default=timeout)
+                if provider_timeout <= 0:
+                    logger.warning("LLM routing budget exhausted — skipping %s", provider_name)
+                    break
             try:
                 optimized = optimize_messages_for_model(messages, provider_name, platform)
-                result = provider.chat_text(optimized, temperature=temperature, max_tokens=max_tokens)
+                result = provider.chat_text(
+                    optimized,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    timeout=provider_timeout,
+                )
                 if result:
                     return LLMRouteResult(provider_name=provider_name, content=result)
                 logger.warning("LLM provider %s returned empty text response.", provider_name)

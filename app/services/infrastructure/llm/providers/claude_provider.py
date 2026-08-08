@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import TYPE_CHECKING, Any
 
 import httpx
 
 from app.services.infrastructure.llm._json_helpers import parse_json_payload
 from app.services.infrastructure.llm.providers._registry import register
-from app.services.infrastructure.llm.providers._retry import retry_http
+from app.services.infrastructure.llm.providers._retry import remaining_timeout, retry_http
 
 if TYPE_CHECKING:
     from app.core.config import Settings
@@ -48,9 +49,22 @@ class ClaudeProvider:
     def is_configured(self) -> bool:
         return bool(self._api_key)
 
-    def _post(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """POST to Anthropic with retry on transient errors."""
+    def _post(self, payload: dict[str, Any], timeout: float | None = None) -> dict[str, Any]:
+        """POST to Anthropic with retry on transient errors.
+
+        When ``timeout`` bounds the whole retry loop (retry_http's wall-clock
+        deadline), each individual httpx attempt is capped at the *remaining*
+        budget — otherwise the final attempt could run the full ``timeout`` and
+        blow past the caller's deadline.
+        """
+        deadline: float | None = None
+        if timeout is not None:
+            deadline = time.monotonic() + timeout
+
         def _do_post() -> httpx.Response:
+            attempt_timeout = remaining_timeout(deadline, default=30)
+            if attempt_timeout <= 0:
+                raise httpx.TimeoutException("Claude retry budget exhausted")
             resp = httpx.post(
                 ANTHROPIC_API_URL,
                 headers={
@@ -59,18 +73,19 @@ class ClaudeProvider:
                     "content-type": "application/json",
                 },
                 json=payload,
-                timeout=30,
+                timeout=attempt_timeout,
             )
             resp.raise_for_status()
             return resp
 
-        return retry_http(_do_post, provider_name="Claude").json()
+        return retry_http(_do_post, provider_name="Claude", timeout=timeout).json()
 
     def chat_json(
         self,
         messages: list[dict[str, str]],
         *,
         temperature: float = 0.2,
+        timeout: float | None = None,
     ) -> dict[str, Any] | list[Any] | None:
         try:
             system_msg, user_messages = self._split_messages(messages)
@@ -81,7 +96,8 @@ class ClaudeProvider:
                     "system": system_msg,
                     "messages": user_messages,
                     "temperature": temperature,
-                }
+                },
+                timeout=timeout,
             )
             text = data.get("content", [{}])[0].get("text", "")
             return parse_json_payload(text) if text else None
@@ -95,6 +111,7 @@ class ClaudeProvider:
         *,
         temperature: float = 0.7,
         max_tokens: int = 2048,
+        timeout: float | None = None,
     ) -> str | None:
         try:
             system_msg, user_messages = self._split_messages(messages)
@@ -105,7 +122,8 @@ class ClaudeProvider:
                     "system": system_msg,
                     "messages": user_messages,
                     "temperature": temperature,
-                }
+                },
+                timeout=timeout,
             )
             return data.get("content", [{}])[0].get("text")
         except (httpx.HTTPError, json.JSONDecodeError, ValueError, KeyError) as exc:

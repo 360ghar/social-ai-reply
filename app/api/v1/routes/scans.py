@@ -6,11 +6,17 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from supabase import Client
 
 from app.api.v1.deps import ensure_workspace_membership, get_active_project, get_current_user, get_current_workspace
+from app.core.constants.limits import MAX_BRANCH_ERROR_LENGTH
 from app.core.log_events import log_event
 from app.db.supabase_client import get_supabase
 from app.db.tables.discovery import create_scan_run, get_scan_run_by_id, list_scan_runs_for_project
 from app.db.tables.projects import get_project_by_id
-from app.schemas.v1.discovery import ScanRequest, ScanRunResponse
+from app.schemas.v1.discovery import (
+    PlatformAvailabilityInfo,
+    PlatformAvailabilityResponse,
+    ScanRequest,
+    ScanRunResponse,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1", tags=["scans"])
@@ -41,7 +47,7 @@ def _run_scan_background(
 
     if _log_ctx:
         _cv.bind_contextvars(**{k: v for k, v in _log_ctx.items() if v is not None})
-    from app.db.tables.discovery import count_opportunities_for_project, get_scan_run_by_id, update_scan_run
+    from app.db.tables.discovery import get_scan_run_by_id, update_scan_run
 
     platforms = platforms or _requested_platforms(payload)
     posts_scanned = 0
@@ -58,7 +64,7 @@ def _run_scan_background(
                 opportunities_found += int(reddit_result.get("opportunities_found") or 0)
             except Exception as exc:  # noqa: BLE001
                 logger.exception("Reddit scan branch failed for %s", scan_run_id)
-                branch_errors.append(f"Reddit scan failed: {exc}"[:180])
+                branch_errors.append(f"Reddit scan failed: {exc}"[:MAX_BRANCH_ERROR_LENGTH])
 
         platform_branches = [platform for platform in platforms if platform != "reddit"]
         if platform_branches:
@@ -77,10 +83,12 @@ def _run_scan_background(
                 posts_scanned += int(platform_result.get("posts_scanned") or 0)
                 opportunities_found += int(platform_result.get("opportunities_found") or 0)
                 if platform_result.get("error"):
-                    branch_errors.append(str(platform_result["error"])[:180])
+                    branch_errors.append(str(platform_result["error"])[:MAX_BRANCH_ERROR_LENGTH])
+                if platform_result.get("note"):
+                    branch_errors.append(str(platform_result["note"])[:MAX_BRANCH_ERROR_LENGTH])
             except Exception as exc:  # noqa: BLE001
                 logger.exception("Platform scan branch failed for %s", scan_run_id)
-                branch_errors.append(f"Platform scan failed: {exc}"[:180])
+                branch_errors.append(f"Platform scan failed: {exc}"[:MAX_BRANCH_ERROR_LENGTH])
 
         if not platforms:
             branch_errors.append("No platforms selected.")
@@ -95,9 +103,16 @@ def _run_scan_background(
             if current:
                 existing_posts = int(current.get("posts_scanned") or 0)
                 existing_opps = int(current.get("opportunities_found") or 0)
+                # The scan branches (run_scan / run_platform_scan) already
+                # persist progress rows mid-scan, so ``current`` can hold a
+                # HIGHER count than this local accumulator (e.g. run_scan
+                # wrote opportunities_found, then the platform branch errored).
+                # Take the max so finalization never silently LOWERS a count a
+                # branch already persisted. This is per-run data — the row was
+                # created fresh for this run, so the persisted value cannot be
+                # a stale count from a previous scan.
                 final_posts = max(posts_scanned, existing_posts)
-                saved_visible_opps = count_opportunities_for_project(db, project["id"], status="new")
-                final_opps = max(opportunities_found, existing_opps, saved_visible_opps)
+                final_opps = max(opportunities_found, existing_opps)
                 update_scan_run(db, scan_run_id, {
                     "status": "completed" if final_posts > 0 or final_opps > 0 else "failed" if branch_errors else "completed",
                     "posts_scanned": final_posts,
@@ -205,6 +220,84 @@ def list_scans(
         return []
     runs = list_scan_runs_for_project(supabase, proj["id"], limit=limit)
     return [ScanRunResponse.model_validate(run) for run in runs]
+
+
+@router.get("/scans/platform-availability", response_model=PlatformAvailabilityResponse)
+def platform_availability(
+    project_id: int | None = Query(default=None, ge=1),
+    current_user: dict = Depends(get_current_user),
+    workspace: dict = Depends(get_current_workspace),
+    supabase: Client = Depends(get_supabase),
+) -> PlatformAvailabilityResponse:
+    """Report which platforms are usable with the current configuration.
+
+    Configuration-only check (no live API calls). Returns a boolean per
+    platform so the UI can disable unavailable sources instead of silently
+    scanning nothing. Never exposes the actual key value.
+
+    Twitter/X is available when a RapidAPI key is configured globally, the
+    workspace has its own BYOK RapidAPI key, or the workspace has an active
+    custom scraper for Twitter/X.
+    """
+    ensure_workspace_membership(supabase, workspace["id"], current_user["id"])
+
+    from app.core.config import get_settings
+    from app.db.tables.custom_scrapers import get_custom_scraper_by_platform
+    from app.db.tables.discovery import (
+        list_discovery_keywords_for_project,
+        list_monitored_subreddits_for_project,
+    )
+    from app.db.tables.user_keys import get_user_key
+
+    rapidapi_configured = bool(get_settings().rapidapi_key)
+    workspace_has_rapidapi_byok = bool(get_user_key(supabase, workspace["id"], "rapidapi"))
+    workspace_has_twitter_scraper = bool(get_custom_scraper_by_platform(supabase, workspace["id"], "twitter"))
+    twitter_available = rapidapi_configured or workspace_has_rapidapi_byok or workspace_has_twitter_scraper
+
+    # Reddit scanning requires the project to have at least one active
+    # discovery keyword AND one active monitored subreddit — otherwise
+    # create_scan() rejects the scan (400 "Add discovery keywords / monitored
+    # subreddits before scanning."). Mirror both gates here so the UI disables
+    # the Reddit source instead of letting a scan fail after it starts.
+    # Prefer the requested project (get_active_project verifies it belongs to
+    # this workspace); fall back to the most recent active project.
+    project = get_active_project(supabase, workspace["id"], project_id)
+    reddit_monitored_subreddits = 0
+    reddit_has_keywords = False
+    if project:
+        reddit_monitored_subreddits = sum(
+            1
+            for sub in list_monitored_subreddits_for_project(supabase, project["id"])
+            if sub.get("is_active", True)
+        )
+        reddit_has_keywords = any(
+            k.get("is_active", True)
+            for k in list_discovery_keywords_for_project(supabase, project["id"])
+        )
+    reddit_available = reddit_monitored_subreddits > 0 and reddit_has_keywords
+    if reddit_available:
+        reddit_reason: str | None = None
+    elif reddit_monitored_subreddits == 0:
+        reddit_reason = "No subreddits are being monitored yet — add sources to enable Reddit scanning."
+    else:
+        reddit_reason = "Add discovery keywords before scanning Reddit."
+
+    availability = {
+        "reddit": PlatformAvailabilityInfo(
+            available=reddit_available,
+            reason=reddit_reason,
+        ),
+        "hackernews": PlatformAvailabilityInfo(available=True),
+        "github": PlatformAvailabilityInfo(available=True),
+        "indiehackers": PlatformAvailabilityInfo(available=True),
+        "linkedin": PlatformAvailabilityInfo(available=True),
+        "instagram": PlatformAvailabilityInfo(available=True),
+        "twitter": PlatformAvailabilityInfo(
+            available=twitter_available,
+            reason=None if twitter_available else "Requires a RapidAPI key, a BYOK key, or a custom Twitter/X scraper.",
+        ),
+    }
+    return PlatformAvailabilityResponse(platforms=availability, rapidapi_configured=rapidapi_configured)
 
 
 @router.get("/scans/{scan_id}", response_model=ScanRunResponse)
@@ -325,3 +418,4 @@ async def platform_health(
         }
 
     return {"platforms": platform_details}
+

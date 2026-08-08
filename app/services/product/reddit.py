@@ -324,8 +324,17 @@ class RedditClient:
         response.raise_for_status()
         return response.json()
 
-    def search_subreddits(self, keyword: str, limit: int = 10) -> list[RedditSubredditMatch]:
-        return self._get_discovery_service().search_subreddits(keyword, limit=limit)
+    def search_subreddits(
+        self,
+        keyword: str,
+        limit: int = 10,
+        *,
+        llm_deadline: float | None = None,
+    ) -> list[RedditSubredditMatch]:
+        """Discover subreddit candidates, forwarding the request-scoped LLM
+        deadline (a ``time.monotonic()`` timestamp) to the discovery service so
+        the shared suggestion budget spans one discovery request."""
+        return self._get_discovery_service().search_subreddits(keyword, limit=limit, llm_deadline=llm_deadline)
 
     def list_subreddit_posts(self, subreddit: str, sort: str = "hot", limit: int = 10) -> list[RedditPost]:
         return self._get_discovery_service().list_subreddit_posts(subreddit, sort=sort, limit=limit)

@@ -55,6 +55,23 @@ _SCAN_SEMANTIC_THRESHOLD = 0.0
 # posts that would otherwise score well. 15 keeps obvious noise out while
 # letting borderline-relevant posts surface for human review.
 _SCAN_MIN_SCORE = 15
+# Draft-time revalidation tolerances (see revalidate_opportunity). The gate
+# used to re-score against a single hard bar (_SCAN_MIN_SCORE), which rejected
+# opportunities that looser creation pipelines (master_pipeline at 15, or 10
+# via its keyword_rescue path) had legitimately accepted. The gate now anchors
+# on the opportunity's own creation-time score with a tolerance, and only
+# auto-ignores on a drastic drop.
+_REVALIDATION_TOLERANCE = 10
+# Absolute floor: the lowest score any creation pipeline accepts today
+# (master_pipeline keyword_rescue requires score >= 10 with a keyword match).
+_REVALIDATION_FLOOR = 10
+# Auto-ignore bar for draft-time re-scoring. The old rule (fresh score below
+# _REVALIDATION_FLOOR) penalized low-scored items — a stored score in [10,19]
+# collapses its reference to the floor, so a 1-point drop auto-ignored while a
+# 13-point drop on a high-scored item (55→42) stayed visible. Auto-ignore is
+# now decided by a RELATIVE drop from the opportunity's own stored score so
+# low- and high-scored items are treated consistently.
+_REVALIDATION_RELATIVE_DROP_FLOOR = 0.5
 
 
 def _engine_brand_profile(
@@ -698,19 +715,58 @@ def _safe_subreddit_rules(reddit: RedditDiscoveryService, subreddit_name: str) -
         return []
 
 
-def revalidate_opportunity(db: Client, project: dict, opportunity: dict) -> tuple[bool, int]:
-    """Re-score an opportunity to ensure it still meets the threshold.
+def _revalidation_reference_score(stored_score: Any) -> int:
+    """Draft-time bar derived from the opportunity's creation-time score.
+
+    Anchors on the stored score (minus ``_REVALIDATION_TOLERANCE``) so items
+    accepted by looser pipelines (master_pipeline at 15, or 10 via
+    keyword_rescue) remain draftable, and never drops below
+    ``_REVALIDATION_FLOOR`` — the loosest acceptance bar in the codebase.
+    """
+    if isinstance(stored_score, (int, float)) and not isinstance(stored_score, bool):
+        return max(_REVALIDATION_FLOOR, int(round(float(stored_score))) - _REVALIDATION_TOLERANCE)
+    return _REVALIDATION_FLOOR
+
+
+def _is_drastic_drop(fresh_score: int, stored_score: Any) -> bool:
+    """True when the fresh score collapsed relative to the stored score.
+
+    Uses a RELATIVE bar (fresh below ``_REVALIDATION_RELATIVE_DROP_FLOOR`` of
+    the opportunity's own stored score) so the auto-ignore decision treats
+    low- and high-scored items the same: a small drop on a stored 10 stays
+    visible, exactly like a proportional drop on a stored 55. When no usable
+    stored score exists, falls back to the absolute acceptance floor.
+    """
+    if isinstance(stored_score, (int, float)) and not isinstance(stored_score, bool) and stored_score > 0:
+        return fresh_score < stored_score * _REVALIDATION_RELATIVE_DROP_FLOOR
+    return fresh_score < _REVALIDATION_FLOOR
+
+
+def revalidate_opportunity(db: Client, project: dict, opportunity: dict) -> tuple[bool, int, str | None]:
+    """Re-score an opportunity to ensure it still meets the relevance threshold.
 
     Uses stored opportunity data since we don't have real-time Reddit access.
+
+    The fresh score is compared against the opportunity's own creation-time
+    score (with ``_REVALIDATION_TOLERANCE``) rather than a single hard-coded
+    bar, so items accepted by looser creation pipelines stay draftable.
+    Returns ``(valid, score, ignore_reason)`` — ``ignore_reason`` is set only
+    when the drop is drastic (the post no longer meets any acceptance bar,
+    e.g. edited/deleted); borderline drift keeps the opportunity visible in
+    the review list.
     """
     brand = get_brand_profile_by_project(db, project["id"])
     workspace_id = project.get("workspace_id")
     feedback_records = _safe_feedback_records(db, workspace_id)
 
-    from app.db.tables.discovery import list_discovery_keywords_for_project, list_monitored_subreddits_for_project
-    keywords = [k["keyword"] for k in list_discovery_keywords_for_project(db, project["id"]) if k.get("is_active", True)]
+    from app.db.tables.discovery import list_monitored_subreddits_for_project
+    # Re-score with the same expanded search-keyword set the scan uses, so the
+    # fresh score tracks the creation-time score instead of drifting on a
+    # narrower discovery-keyword list.
+    search_keywords = get_project_search_keywords(db, project, limit=20)
+
     subreddit = next(
-        (s for s in list_monitored_subreddits_for_project(db, project["id"]) if s["name"] == opportunity["subreddit_name"]),
+        (s for s in list_monitored_subreddits_for_project(db, project["id"]) if s["name"] == opportunity.get("subreddit_name")),
         None,
     )
 
@@ -721,38 +777,56 @@ def revalidate_opportunity(db: Client, project: dict, opportunity: dict) -> tupl
         post_created = opportunity.get("created_utc", datetime.now(UTC))
     elif isinstance(post_created, str):
         post_created = datetime.fromisoformat(post_created.replace("Z", "+00:00"))
+    # Re-score on the full stored body when available (master_pipeline rows
+    # keep a ``body`` column; scanner rows only store ``body_excerpt``) so
+    # keyword/intent signals past the excerpt boundary are not lost.
     post = RedditPost(
         post_id=opportunity.get("reddit_post_id", ""),
         subreddit=opportunity.get("subreddit_name", ""),
         title=opportunity.get("title", ""),
         author=opportunity.get("author", ""),
         permalink=opportunity.get("permalink", ""),
-        body=opportunity.get("body_excerpt", ""),
+        body=opportunity.get("body") or opportunity.get("body_excerpt", ""),
         created_at=post_created,
         num_comments=opportunity.get("comments_count", 0) or 0,
         score=opportunity.get("score", 0),
     )
 
-    if get_settings().use_legacy_scoring:
-        score = score_post(post, brand, subreddit, keywords, [], feedback_records=feedback_records)
-        return score.eligible, score.total
+    stored_score = opportunity.get("score")
+    reference = _revalidation_reference_score(stored_score)
 
-    # Use the same floor the scan itself uses to accept opportunities
-    # (_SCAN_MIN_SCORE), not a legacy-module constant — otherwise an
-    # opportunity the scan just accepted at 15 can fail revalidation
-    # moments later against an unrelated, stricter bar of 25.
+    if get_settings().use_legacy_scoring:
+        score = score_post(post, brand, subreddit, search_keywords, [], feedback_records=feedback_records)
+        valid = score.eligible and score.total >= reference
+        ignore_reason = (
+            "re-score dropped below 50% of the stored relevance score"
+            if not valid and _is_drastic_drop(score.total, stored_score)
+            else None
+        )
+        return valid, score.total, ignore_reason
+
+    # Re-score against the opportunity's own acceptance bar, not a hard-coded
+    # global constant. Anchoring on the stored creation score (minus a small
+    # tolerance, floored at the loosest pipeline threshold) means an
+    # opportunity the scanner/master pipeline just accepted can never fail the
+    # draft-time gate moments later.
     engine = RelevanceEngine(
-        relevance_threshold=_SCAN_MIN_SCORE,
+        relevance_threshold=_REVALIDATION_FLOOR,
         semantic_threshold=_SCAN_SEMANTIC_THRESHOLD,
     )
     result = engine.score(
         _candidate_from_post(post),
         _engine_brand_profile(brand),
-        _engine_keywords(keywords),
+        _engine_keywords(search_keywords),
         source_meta=subreddit,
         feedback_records=feedback_records,
     )
-    return result.should_keep, result.relevance_score
+
+    valid = result.relevance_score >= reference and result.should_keep
+    ignore_reason = None
+    if not valid and _is_drastic_drop(result.relevance_score, stored_score):
+        ignore_reason = "re-score dropped below 50% of the stored relevance score"
+    return valid, result.relevance_score, ignore_reason
 
 
 def _hydrate_scan_run_response(

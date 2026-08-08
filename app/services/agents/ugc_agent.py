@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from app.core.exceptions import LLMConfigError
 from app.db.tables.agent_runs import create_agent_run, update_agent_run
 from app.db.tables.company import get_company_by_id
 from app.db.tables.discovery import (
@@ -36,7 +37,13 @@ class UGCAgent:
     """UGC agent that generates short video briefs from brand data."""
 
     def __init__(self) -> None:
-        self._llm = LLMClient()
+        self._llm_instance: LLMClient | None = None
+
+    @property
+    def _llm(self) -> LLMClient:
+        if self._llm_instance is None:
+            self._llm_instance = LLMClient()
+        return self._llm_instance
 
     def run(self, company_id: int, db: Client, config: dict[str, Any]) -> AgentRunResult:
         result = AgentRunResult()
@@ -88,6 +95,8 @@ class UGCAgent:
                     brief = self.generate_brief(idea, company)
                     briefs.append(brief)
                     result.logs.append(f"Generated brief: {brief.get('hook', '')[:60]}")
+                except LLMConfigError:
+                    raise
                 except Exception as exc:
                     logger.warning("Brief generation failed: %s", exc)
                     result.logs.append(f"Brief generation failed: {exc}")
@@ -132,6 +141,25 @@ class UGCAgent:
                     "logs_json": result.logs,
                 },
             )
+        except LLMConfigError as exc:
+            logger.exception("UGCAgent run failed")
+            result.logs.append(f"FATAL ERROR: {type(exc).__name__}: {exc}")
+            try:
+                update_agent_run(
+                    db,
+                    run_id,
+                    {
+                        "status": "error",
+                        "error_message": str(exc)[:500],
+                        "finished_at": datetime.now(UTC).isoformat(),
+                        "logs_json": result.logs,
+                    },
+                )
+            except Exception as db_exc:  # noqa: BLE001 — recording is best-effort; never mask LLMConfigError
+                logger.warning(
+                    "UGCAgent: failed to record error run %s: %s", run_id, db_exc
+                )
+            raise
         except Exception as exc:
             logger.exception("UGCAgent run failed")
             result.logs.append(f"FATAL ERROR: {type(exc).__name__}: {exc}")
@@ -343,6 +371,8 @@ class UGCAgent:
                 brief = {}
             if not isinstance(brief, dict) or not brief.get("hook"):
                 brief = self._fallback_brief(idea, company_profile)
+        except LLMConfigError:
+            raise
         except Exception as exc:
             logger.warning("LLM brief generation failed: %s", exc)
             brief = self._fallback_brief(idea, company_profile)

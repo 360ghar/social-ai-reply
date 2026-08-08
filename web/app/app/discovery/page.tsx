@@ -17,7 +17,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import type { Opportunity } from "@/lib/api";
-import { getScanHistory, type ScanRun } from "@/lib/api/discovery";
+import { getPlatformAvailability, getScanHistory, type ScanRun } from "@/lib/api/discovery";
 import { sourceLabel } from "@/lib/opportunity";
 import { isHighIntentOpportunity, opportunityDedupKey } from "@/lib/opportunity-insights";
 import { useSelectedProjectId } from "@/hooks/use-selected-project";
@@ -57,6 +57,18 @@ function scanDateLabel(run: ScanRun): string {
   return parsed.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
+// Every platform the backend reports availability for. Used to fail closed
+// (mark all unavailable) when the availability check itself fails.
+const PLATFORM_IDS = [
+  "reddit",
+  "hackernews",
+  "github",
+  "indiehackers",
+  "linkedin",
+  "instagram",
+  "twitter",
+] as const;
+
 export default function DiscoveryPage() {
   const { token } = useAuth();
   const selectedProjectId = useSelectedProjectId();
@@ -85,6 +97,11 @@ export default function DiscoveryPage() {
   const [highIntentOnly, setHighIntentOnly] = useState(false);
   const [showDuplicates, setShowDuplicates] = useState(false);
   const [scanHistory, setScanHistory] = useState<ScanRun[]>([]);
+  const [unavailablePlatforms, setUnavailablePlatforms] = useState<Record<string, string>>({});
+  // Starts true so the scan picker is blocked until the backend's availability
+  // check resolves. We fail closed on error (treat every platform as
+  // unavailable) rather than letting a scan run that silently finds nothing.
+  const [availabilityLoading, setAvailabilityLoading] = useState(true);
 
   // Inbox state: explicit row selection, bulk checkboxes, last-visit marker.
   const [selectedOppId, setSelectedOppId] = useState<number | null>(null);
@@ -106,6 +123,51 @@ export default function DiscoveryPage() {
     if (token && project?.id) {
       void refreshScanHistory();
     }
+  }, [token, project?.id]);
+
+  useEffect(() => {
+    if (!token) {
+      return;
+    }
+    // Guard against out-of-order responses: when the effect re-runs (token or
+    // project change), the previous request's callbacks must not overwrite the
+    // current project's availability state.
+    let cancelled = false;
+    setAvailabilityLoading(true);
+    getPlatformAvailability(token, project?.id)
+      .then((availability) => {
+        if (cancelled) {
+          return;
+        }
+        const unavailable: Record<string, string> = {};
+        for (const [id, info] of Object.entries(availability.platforms)) {
+          if (!info.available && info.reason) {
+            unavailable[id] = info.reason;
+          }
+        }
+        setUnavailablePlatforms(unavailable);
+      })
+      .catch(() => {
+        if (cancelled) {
+          return;
+        }
+        // Fail closed: if we can't verify availability, treat every platform as
+        // unavailable so the user can't start a scan that may silently return
+        // nothing (e.g. the refresh-then-retry token path also failed).
+        const allUnavailable: Record<string, string> = {};
+        for (const id of PLATFORM_IDS) {
+          allUnavailable[id] = "Could not verify platform availability.";
+        }
+        setUnavailablePlatforms(allUnavailable);
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setAvailabilityLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [token, project?.id]);
 
   async function refreshScanHistory() {
@@ -323,6 +385,11 @@ export default function DiscoveryPage() {
 
   const scanBusy = scan.scanning || scan.scanRunning;
 
+  // Platforms the backend can currently scan. Used by the empty-state "Run
+  // scan" action so it goes through the SAME availability filtering as
+  // ScanPlatformPicker instead of scanning every platform unconditionally.
+  const availablePlatformIds = PLATFORM_IDS.filter((id) => !(id in unavailablePlatforms));
+
   return (
     <div className="grid gap-8">
       <PageHeader
@@ -346,6 +413,8 @@ export default function DiscoveryPage() {
               onScan={(platforms) => void scan.runScan(platforms)}
               disabled={scanBusy}
               scanning={scanBusy}
+              availabilityLoading={availabilityLoading}
+              unavailablePlatforms={unavailablePlatforms}
             />
           </div>
         }
@@ -520,7 +589,11 @@ export default function DiscoveryPage() {
           onGenerateReply={(opp) => void handleGenerateReply(opp)}
           onApprove={(opp) => void handleApprove(opp)}
           onIgnore={(opp) => void handleIgnore(opp)}
-          emptyAction={subreddits.length > 0 ? { label: "Run scan", onClick: () => void scan.runScan() } : undefined}
+          emptyAction={
+            !availabilityLoading && availablePlatformIds.length > 0 && subreddits.length > 0
+              ? { label: "Run scan", onClick: () => void scan.runScan(availablePlatformIds) }
+              : undefined
+          }
         />
       </div>
 

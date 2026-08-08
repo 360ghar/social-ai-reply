@@ -478,6 +478,7 @@ _KNOWN_OPPORTUNITY_COLUMNS: set[str] = {
     "created_at",
     "updated_at",
     "is_read",
+    "scan_run_id",
 }
 _KNOWN_SCAN_RUN_COLUMNS: set[str] = {
     "id",

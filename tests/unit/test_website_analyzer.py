@@ -1,5 +1,7 @@
 """Unit tests for website analysis fetch behavior."""
 
+from unittest.mock import MagicMock
+
 import httpx
 
 from app.services.product.copilot import analyzer as analyzer_module
@@ -81,6 +83,7 @@ def test_analyze_website_uses_heuristics_when_llm_returns_no_structured_output(m
 
     monkeypatch.setattr(analyzer_module.WebsiteAnalyzer, "_fetch_html", lambda self, url: html)
     monkeypatch.setattr(analyzer_module, "_structured_brand_analysis", lambda llm, text, fallback_name: None)
+    monkeypatch.setattr(analyzer_module, "LLMClient", MagicMock)
 
     analyzer = analyzer_module.WebsiteAnalyzer()
     result = analyzer.analyze_website("https://www.360ghar.com")

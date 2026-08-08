@@ -139,7 +139,15 @@ async def app_exception_handler(request, exc: AppError):
 
 @app.exception_handler(RuntimeError)
 async def runtime_error_handler(request, exc: RuntimeError):
-    """Catch LLM/provider runtime errors and return a structured 503 response."""
+    """Catch LLM/provider runtime errors and return a structured 503 response.
+
+    ``LLMConfigError`` (and any other ``AppError`` subclass that also inherits
+    ``RuntimeError``) must keep its ``AppError`` status mapping (503, custom
+    detail) — delegate to the AppError handler BEFORE the generic runtime
+    mapping so it is never flattened to a generic 502/503 message.
+    """
+    if isinstance(exc, AppError):
+        return await app_exception_handler(request, exc)
     logger.error("RuntimeError in request handler: %s", exc)
     return JSONResponse(
         status_code=503,
