@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from supabase import Client
 
 from app.api.v1.deps import ensure_workspace_membership, get_current_user, get_current_workspace
+from app.core.exceptions import LLMConfigError
 from app.db.supabase_client import get_supabase
 from app.db.tables.custom_scrapers import (
     delete_custom_scraper,
@@ -287,12 +288,18 @@ def scrapers_chat_endpoint(
 
     final_prompt = "\n\n".join(prompt_lines)
 
-    llm = LLMService()
-    reply = llm.call_text(
-        prompt=final_prompt,
-        system_message=_CHAT_SYSTEM_PROMPT,
-        temperature=0.3
-    )
+    try:
+        llm = LLMService()
+        reply = llm.call_text(
+            prompt=final_prompt,
+            system_message=_CHAT_SYSTEM_PROMPT,
+            temperature=0.3
+        )
+    except LLMConfigError:
+        # LLMConfigError is raised when no LLM is configured OR every provider
+        # failed/returned empty. This assistant is a best-effort helper — keep
+        # the pre-existing graceful fallback instead of surfacing a 503.
+        reply = None
     if not reply:
         reply = "Sorry, I couldn't process that right now."
 

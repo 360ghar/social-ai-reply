@@ -279,16 +279,30 @@ class LLMService:
     def _raise_if_template_disabled(self) -> None:
         """Raise instead of silently returning synthetic/empty output.
 
-        Called when every real provider has failed and template fallback is not
+        Called when every provider has failed and template fallback is not
         explicitly enabled — previously the caller would get None (or, worse,
         template JSON) and persist fake analysis as if it were real AI output.
+
+        The message distinguishes the two situations this method can fire in:
+        no provider is configured at all (misconfiguration) vs. a configured
+        provider that returned empty content or failed transiently (runtime
+        failure) — telling a user with a valid API key to "configure a key"
+        would be actively misleading.
         """
         if not template_fallback_enabled():
-            raise LLMConfigError(
-                "No LLM provider returned a result and template fallback is disabled. "
-                "Configure a real LLM API key (GEMINI_API_KEY, etc.), or set "
-                "LLM_ALLOW_TEMPLATE_FALLBACK=true explicitly for dev/test only."
-            )
+            provider = self._provider
+            if provider is not None and provider.is_configured:
+                detail = (
+                    "The LLM provider is configured but returned no usable response. "
+                    "Please try again, or set LLM_ALLOW_TEMPLATE_FALLBACK=true explicitly for dev/test only."
+                )
+            else:
+                detail = (
+                    "No LLM provider is available. Configure a real LLM API key "
+                    "(GEMINI_API_KEY, etc.), or set LLM_ALLOW_TEMPLATE_FALLBACK=true "
+                    "explicitly for dev/test only."
+                )
+            raise LLMConfigError(detail)
 
     def call_json(
         self,

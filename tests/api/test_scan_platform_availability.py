@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 
 from app.db.tables.custom_scrapers import CUSTOM_SCRAPERS_TABLE
-from app.db.tables.discovery import create_monitored_subreddit
+from app.db.tables.discovery import create_discovery_keyword, create_monitored_subreddit
 from app.db.tables.projects import create_project
 from app.db.tables.user_keys import USER_API_KEYS_TABLE
 
@@ -12,7 +12,15 @@ def _mock_settings(rapidapi_key=None):
     return SimpleNamespace(rapidapi_key=rapidapi_key)
 
 
-def _seed_project(mock_supabase, workspace_id: int, *, with_subreddit: bool = False, subreddit_active: bool = True) -> dict:
+def _seed_project(
+    mock_supabase,
+    workspace_id: int,
+    *,
+    with_subreddit: bool = False,
+    subreddit_active: bool = True,
+    with_keyword: bool = True,
+    keyword_active: bool = True,
+) -> dict:
     project = create_project(
         mock_supabase,
         {
@@ -23,6 +31,16 @@ def _seed_project(mock_supabase, workspace_id: int, *, with_subreddit: bool = Fa
             "is_active": True,
         },
     )
+    if with_keyword:
+        create_discovery_keyword(
+            mock_supabase,
+            {
+                "project_id": project["id"],
+                "keyword": "saas growth",
+                "priority_score": 80,
+                "is_active": keyword_active,
+            },
+        )
     if with_subreddit:
         create_monitored_subreddit(
             mock_supabase,
@@ -91,6 +109,28 @@ def test_reddit_unavailable_when_monitored_subreddit_is_inactive(authed_client, 
     data = _get_availability(client)
     assert data["platforms"]["reddit"]["available"] is False
     assert data["platforms"]["reddit"]["reason"]
+
+
+def test_reddit_unavailable_when_project_has_no_discovery_keywords(authed_client, mock_supabase, monkeypatch):
+    client, auth = authed_client
+    # Subreddits monitored, but no discovery keywords — create_scan() rejects
+    # with 400, so the availability check must report Reddit as unavailable.
+    _seed_project(mock_supabase, auth["workspace"]["id"], with_subreddit=True, with_keyword=False)
+    monkeypatch.setattr("app.core.config.get_settings", lambda: _mock_settings(None))
+
+    data = _get_availability(client)
+    assert data["platforms"]["reddit"]["available"] is False
+    assert "keyword" in data["platforms"]["reddit"]["reason"].lower()
+
+
+def test_reddit_unavailable_when_all_discovery_keywords_inactive(authed_client, mock_supabase, monkeypatch):
+    client, auth = authed_client
+    _seed_project(mock_supabase, auth["workspace"]["id"], with_subreddit=True, keyword_active=False)
+    monkeypatch.setattr("app.core.config.get_settings", lambda: _mock_settings(None))
+
+    data = _get_availability(client)
+    assert data["platforms"]["reddit"]["available"] is False
+    assert "keyword" in data["platforms"]["reddit"]["reason"].lower()
 
 
 def test_reddit_availability_respects_requested_project(authed_client, mock_supabase, monkeypatch):

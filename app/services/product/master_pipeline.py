@@ -413,14 +413,15 @@ async def run_full_pipeline_stream(url: str, workspace: dict, supabase: Any) -> 
         clean = subreddits_response.strip().strip("`").replace("\n", ",").replace(";", ",")
         # Remove any "r/" prefix the LLM may have added, plus stray braces/quotes
         subreddits = [
-            s.strip().removeprefix("r/").strip().strip("{}'\"").strip("`")
+            s.strip().removeprefix("r/").removeprefix("R/").strip().strip("{}'\"").strip("`")
             for s in clean.split(",")
             if s.strip()
         ]
         # Validate: each name must be a real Reddit subreddit name — letters,
-        # numbers and underscores, 2-21 chars. Filters out malformed LLM output
-        # like "{", "elevant", "}" so it can never reach the database.
-        subreddit_name_regex = re.compile(r"^[A-Za-z0-9_]{2,21}$")
+        # numbers and underscores, 3-21 chars (Reddit's own naming rule).
+        # Filters out malformed LLM output like "{", "elevant", "}" so it can
+        # never reach the database.
+        subreddit_name_regex = re.compile(r"^[A-Za-z0-9_]{3,21}$")
         subreddits = [s for s in subreddits if subreddit_name_regex.match(s)][:3]
         if len(subreddits) < 2:
             subreddits = fallback_subs

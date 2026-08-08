@@ -472,6 +472,12 @@ def generate_reply_variants(
                 content, rationale = parsed
                 content = _enforce_length(content, effective_platform)
                 variants.append((content, rationale, prompt_context))
+        except LLMConfigError:
+            # LLMConfigError inherits RuntimeError, so it MUST be re-raised
+            # before the broad except below — an unconfigured/failed LLM must
+            # surface as the AppError 503, not as a generic 500 from the empty
+            # variants list.
+            raise
         except Exception:
             logger.exception("Variant generation failed at temp=%.2f for opportunity %s", temp, opportunity.get("id"))
 

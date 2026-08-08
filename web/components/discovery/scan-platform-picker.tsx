@@ -73,10 +73,21 @@ export function ScanPlatformPicker({
   }
 
   function toggleAll() {
+    // Only ever add/remove the *selectable* platforms: ids currently in
+    // `unavailablePlatforms` stay in `selected` untouched, so the user's
+    // selection of temporarily-unavailable platforms is restored when they
+    // come back (mirrors the invariant documented on `selected` above).
+    const unavailable = new Set(Object.keys(unavailablePlatforms));
     if (allSelected) {
-      setSelected(new Set());
+      setSelected((prev) => new Set([...prev].filter((id) => unavailable.has(id))));
     } else {
-      setSelected(new Set(selectablePlatforms.map((p) => p.id)));
+      setSelected((prev) => {
+        const next = new Set(prev);
+        for (const platform of selectablePlatforms) {
+          next.add(platform.id);
+        }
+        return next;
+      });
     }
   }
 

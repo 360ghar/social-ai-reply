@@ -75,7 +75,7 @@ class LLMConfigError(AppError, RuntimeError):
     """
 
     status_code = 503
-    detail = "No LLM provider is available. Configure an LLM API key or enable template fallback."
+    detail = "No LLM provider could complete the request. Configure an LLM API key or enable template fallback."
 
 
 # Backwards-compatible alias for any external consumers

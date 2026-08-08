@@ -27,7 +27,7 @@ jobs:
       - run: |
           uv run pytest -q \
             --deselect tests/api/test_auto_pipeline.py::TestAutoPipeline::test_get_auto_pipeline_returns_results_for_executed_runs \
-            --deselect tests/api/test_auto_pipeline.py::TestAutoPipeline::test_get_auto_pipeline_hides_project_history_when_run_counts_are_zero \
+            --deselect tests/api/test_auto_pipeline.py::TestAutoPipeline::test_get_auto_pipeline_shows_project_data_when_run_counts_are_zero \
             --deselect tests/api/test_projects.py::TestProjects::test_dashboard_shows_registered_workspace_project_and_subscription \
             --deselect tests/api/test_projects.py::TestProjects::test_auto_pipeline_list_works_after_registration_bootstrap \
             --ignore tests/unit/test_reddit_search.py

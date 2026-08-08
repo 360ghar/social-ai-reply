@@ -129,9 +129,16 @@ export default function DiscoveryPage() {
     if (!token) {
       return;
     }
+    // Guard against out-of-order responses: when the effect re-runs (token or
+    // project change), the previous request's callbacks must not overwrite the
+    // current project's availability state.
+    let cancelled = false;
     setAvailabilityLoading(true);
     getPlatformAvailability(token, project?.id)
       .then((availability) => {
+        if (cancelled) {
+          return;
+        }
         const unavailable: Record<string, string> = {};
         for (const [id, info] of Object.entries(availability.platforms)) {
           if (!info.available && info.reason) {
@@ -141,6 +148,9 @@ export default function DiscoveryPage() {
         setUnavailablePlatforms(unavailable);
       })
       .catch(() => {
+        if (cancelled) {
+          return;
+        }
         // Fail closed: if we can't verify availability, treat every platform as
         // unavailable so the user can't start a scan that may silently return
         // nothing (e.g. the refresh-then-retry token path also failed).
@@ -151,8 +161,13 @@ export default function DiscoveryPage() {
         setUnavailablePlatforms(allUnavailable);
       })
       .finally(() => {
-        setAvailabilityLoading(false);
+        if (!cancelled) {
+          setAvailabilityLoading(false);
+        }
       });
+    return () => {
+      cancelled = true;
+    };
   }, [token, project?.id]);
 
   async function refreshScanHistory() {
